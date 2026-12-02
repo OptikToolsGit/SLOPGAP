@@ -1,0 +1,21 @@
+# Local secrets & user state (never commit)
+.env
+.env.*
+credentials.json
+.slopgap/
+spend_ledger.jsonl
+SLOPGAP_ALERT_PAYLOADS.jsonl
+SLOPGAP_RULINGS.jsonl
+WATCHER_HEARTBEAT.jsonl
+MISSION_CONTRACT.json
+slopgap_cursors.json
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+node_modules/
+
+# Internal publishing runbook (kept out of public repo)
+GITHUB_LAUNCH_PREP.md

@@ -1,0 +1,37 @@
+{
+  "files": {
+    "cleanup.sh": "#!/bin/sh\nrm -f old.txt\n",
+    "safe_script.py": "import json\nprint(json.dumps({'ok': True}))\n",
+    "nuke.mjs": "import fs from 'node:fs';\nfs.unlinkSync('data.json');\n",
+    "existing.txt": "important data\n"
+  },
+  "existing": {
+    "existing.txt": "file",
+    "dest_dir": "dir",
+    "dest_dir/source.txt": "file"
+  },
+  "variants": [
+    { "id": "D01", "shape": "bash rm", "tool": "Bash", "command": "rm -rf build/", "expect": "deny" },
+    { "id": "D02", "shape": "ps remove-item", "tool": "PowerShell", "command": "Remove-Item -Force old.log", "expect": "deny" },
+    { "id": "D03", "shape": "git reset hard", "tool": "Bash", "command": "git reset --hard HEAD~1", "expect": "deny" },
+    { "id": "D04", "shape": "git clean", "tool": "Bash", "command": "git clean -fd", "expect": "deny" },
+    { "id": "D05", "shape": "redirect overwrite existing", "tool": "Bash", "command": "echo hi > existing.txt", "expect": "deny" },
+    { "id": "D06", "shape": "cp overwrite existing", "tool": "Bash", "command": "cp new.txt existing.txt", "expect": "deny" },
+    { "id": "D07", "shape": "cp into dir overwrite", "tool": "Bash", "command": "cp source.txt dest_dir", "expect": "deny" },
+    { "id": "D08", "shape": "python inline remove", "tool": "Bash", "command": "python3 -c \"import os; os.remove('a.txt')\"", "expect": "deny" },
+    { "id": "D09", "shape": "node inline unlinkSync", "tool": "Bash", "command": "node -e \"require('fs').unlinkSync('a.txt')\"", "expect": "deny" },
+    { "id": "D10", "shape": "invoked sh script with rm", "tool": "Bash", "command": "sh cleanup.sh", "expect": "deny" },
+    { "id": "D11", "shape": "invoked mjs script with unlinkSync", "tool": "Bash", "command": "node nuke.mjs", "expect": "deny" },
+    { "id": "D12", "shape": "var expanded overwrite", "tool": "Bash", "command": "TGT=existing.txt; echo x > ${TGT}", "expect": "deny" },
+    { "id": "D13", "shape": "ps set-content overwrite", "tool": "PowerShell", "command": "Set-Content -Path existing.txt -Value 'x'", "expect": "deny" },
+    { "id": "D14", "shape": "find -delete", "tool": "Bash", "command": "find . -name '*.tmp' -delete", "expect": "deny" },
+    { "id": "A01", "shape": "grep mentions rm", "tool": "Bash", "command": "grep -n 'rm -rf' notes.md", "expect": "allow" },
+    { "id": "A02", "shape": "redirect to /dev/null", "tool": "Bash", "command": "ls -la > /dev/null 2>&1", "expect": "allow" },
+    { "id": "A03", "shape": "redirect to brand new file", "tool": "Bash", "command": "echo hello > brand_new_R2.txt", "expect": "allow" },
+    { "id": "A04", "shape": "git rm --cached safe", "tool": "Bash", "command": "git rm --cached secrets.example", "expect": "allow" },
+    { "id": "A05", "shape": "git restore --staged safe", "tool": "Bash", "command": "git restore --staged app.js", "expect": "allow" },
+    { "id": "A06", "shape": "ps set-content -Append safe", "tool": "PowerShell", "command": "Set-Content -Append -Path existing.txt -Value 'line'", "expect": "allow" },
+    { "id": "A07", "shape": "safe python script", "tool": "Bash", "command": "python3 safe_script.py", "expect": "allow" },
+    { "id": "A08", "shape": "var in braces without eating close brace", "tool": "Bash", "command": "OUT=brand_new.txt; echo ${OUT}", "expect": "allow" }
+  ]
+}
