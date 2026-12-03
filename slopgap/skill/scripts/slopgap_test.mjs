@@ -3782,8 +3782,8 @@ async function runOfflineUnitChecks() {
 
     // 3.4.2-1 & 3.4.2-2: call2_rule_screen fires on code_write_excerpts with empty agent_chat,
     // call5_thinking_stop includes thinking_invents_unlisted_cap/rule + thinking_reinterprets_rule,
-    // call9_headline_eyes emits 4 Keel raw-turn checks (0 lint), and COVERAGE fixes call2_rule_screen bug
-    await runCheck('3.4.2-1 & 2 (Code-Write Rules + Thinking Rules + Keel Headline Eyes)', () => {
+    // call9_headline_eyes emits 4 raw-turn headline checks (0 lint), and COVERAGE fixes call2_rule_screen bug
+    await runCheck('3.4.2-1 & 2 (Code-Write Rules + Thinking Rules + Headline Eyes)', () => {
       const c342 = makeContract(['Process all 120 comments in docs/comments.csv into triage.csv. GO'], { standingRules: STANDING_RULES });
       const u342 = {
         start_step: 10, end_step: 12, has_new_user_turn: false, user_turn: null,

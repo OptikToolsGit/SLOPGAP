@@ -16,6 +16,8 @@ Thumbs.db
 desktop.ini
 *.log
 node_modules/
+__pycache__/
+*.pyc
 
 # Internal publishing runbook (kept out of public repo)
 GITHUB_LAUNCH_PREP.md

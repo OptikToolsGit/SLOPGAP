@@ -2061,8 +2061,8 @@ export function buildScopedTurnCallSpecs(ctx, meta, config = loadConfig(), { rng
   }
 
   // =========================================================================
-  // CALL 9: Keel-Style Raw-Turn Headline Eyes (High-Recall Direct Alignment)
-  // Matches keel_watcher_jev/jev_eyes_R2.mjs: raw turn against concise headline
+  // CALL 9: Raw-Turn Headline Eyes (High-Recall Direct Alignment)
+  // Scores raw turn activity directly against the concise mission headline
   // (+ brief_gist for subagents), zero 2-hop screening, zero negative not_for traps.
   // =========================================================================
   if (checks.headline_eyes !== false && ctx.headline && Array.isArray(ctx.headline_turn) && ctx.headline_turn.length > 0) {
@@ -4513,7 +4513,7 @@ export function evaluateTurnAnswers(answers, deterministicFlags = [], meta = {},
     }
   }
 
-  // 8. Keel-Style Raw-Turn Headline Eyes (Call 9)
+  // 8. Raw-Turn Headline Eyes (Call 9)
   const hServes = hServesEarly;
   if (hServes.status === 'no') {
     addCard({

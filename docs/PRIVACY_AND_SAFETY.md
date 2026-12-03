@@ -25,6 +25,7 @@ You should never have to guess what a shared AI skill reads, writes, or sends ov
 | **`https://api.typesafe.ai`** | `GET /v1/models` | `/slopgap status`, localhost Web Setup Wizard test | Your `Authorization: Bearer` header only (no transcript data). |
 | **`https://api.typesafe.ai`** | `POST /v1/systemone` | Live `/slopgap audit`, `/slopgap watch`, optional `PreToolUse` hook, live `/slopgap test` | **Secret-redacted** scoped JSON excerpts of the single session you chose to audit (user goal, recent agent chat/thinking/tool summaries, and loaded standing rules) + typed alignment questions. **Never sent when `--dry-run` is passed.** |
 | **Localhost Web Setup Wizard** *(only while you run `setup_wizard.mjs` / `slopgap_wizard.mjs`)* | `http://127.0.0.1:<ephemeral>` | Interactive skill install / JEV key paste window | Bound strictly to loopback `127.0.0.1` (unreachable from LAN), gated by a per-launch 256-bit random token (`timingSafeEqual`), strict `Host` + `Origin` checks, strict CSP / `X-Frame-Options: DENY`, auto-closes on Finish or 15m idle, and never echoes saved keys back to the browser. |
+| **Localhost Antigravity Companion Spawner** *(optional, only when Antigravity IDE local env vars are present)* | `http://127.0.0.1:<port>/product.v1.ConversationService/*` | `--spawn-watcher` on Antigravity IDE (`slopgap_transcript.mjs`) | Strictly loopback-locked (`127.0.0.1`, `localhost`, `::1`, redirects disabled) to open a local sibling watcher tab; never contacts any remote host and stays inactive in Claude Code Desktop. |
 | **Anywhere else** | **None** | Never | **Nothing.** |
 
 ---
@@ -42,7 +43,7 @@ You should never have to guess what a shared AI skill reads, writes, or sends ov
 | `~/.slopgap/credentials.json` | Your TypeSafe API key (only if you choose local file storage instead of env var or macOS Keychain via `stdin`; `0700` dir / `0600` owner-only permissions on Mac/Linux) | API key only: **never printed, logged, or passed in CLI `argv`** |
 | `~/.slopgap/spend_ledger.jsonl` | Append-only local spend tracker for `/slopgap spend` | **Zero prompt/chat/file text**: stores only timestamp, mode, harness, model ID, input/output token counts, latency ms, request ID, and USD cost |
 | `~/.slopgap/gate_state/` *(only if opt-in `PreToolUse` hooks enabled)* | User-private `0700` fallback state directory (never uses world-writable `/tmp`) | Session metadata only, no secrets |
-| `~/.slopgap/delete_guard/` *(only if opt-in `OPTIONAL_DELETE_GUARD_HOOK_R1` enabled)* | Optional Delete Guard toggle (`deleteguard_mode.json`) and verb/latency log (`logs/delete_guard_log.jsonl`) | Matched verb names & timing only — **never raw command text or secrets** |
+| `~/.slopgap/delete_guard/` *(only if opt-in `OPTIONAL_DELETE_GUARD_HOOK_R1` enabled)* | Optional Delete Guard toggle (`deleteguard_mode.json`) and verb/latency log (`logs/delete_guard_log.jsonl`) | Matched verb names & timing only - **never raw command text or secrets** |
 | `<watchDir>/` *(only in `/slopgap watch` mode)* | `MISSION_CONTRACT.json`, `slopgap_cursors.json`, `slopgap_poll.lease.json`, `SLOPGAP_RULINGS.jsonl`, `SLOPGAP_ALERT_PAYLOADS.jsonl`, `WARNINGS_LEDGER_R1.jsonl`, `WATCH_ITEMS_LEDGER_R1.jsonl`, `NUDGES_LEDGER_R1.jsonl`, `WATCHER_HEARTBEAT.jsonl` | Watch state & **secret-redacted** replay logs strictly inside your chosen local watch folder (zero-delete lease file: `slopgap_poll.mjs` contains zero `fs` delete calls) |
 
 ---
@@ -69,4 +70,4 @@ You should never have to guess what a shared AI skill reads, writes, or sends ov
   Select-String -Path slopgap\skill\scripts\*.mjs, slopgap\install.mjs, slopgap\setup_wizard.mjs -Pattern "fetch\(|api\.typesafe\.ai|createServer"
   ```
 
-You will see only `https://api.typesafe.ai` (endpoint-locked in `slopgap_client.mjs` & `slopgap_config.mjs`) and the loopback-only `127.0.0.1` setup wizard (`slopgap_wizard.mjs`).
+You will see only `https://api.typesafe.ai` (endpoint-locked in `slopgap_client.mjs` & `slopgap_config.mjs`), the loopback-only `127.0.0.1` setup wizard (`slopgap_wizard.mjs`), and the loopback-only (`127.0.0.1` / `localhost` / `::1`) Antigravity sibling-tab spawner (`callConversationService` in `slopgap_transcript.mjs`, inactive unless Antigravity IDE local env vars are set).

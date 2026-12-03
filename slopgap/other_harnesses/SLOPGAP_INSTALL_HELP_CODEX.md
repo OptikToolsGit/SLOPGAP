@@ -30,7 +30,7 @@ Follow these steps in order and strictly obey the Hard Safety Rules below.
 
 ---
 
-### Step 1 — Verify Node.js 18+
+### Step 1 - Verify Node.js 18+
 
 Run:
 ```bash
@@ -42,7 +42,7 @@ node -v
 
 ---
 
-### Step 2 — Locate the Slopgap Package
+### Step 2 - Locate the Slopgap Package
 
 Find the folder containing `slopgap/other_harnesses/install_multi_harness.mjs` (check `.`, `..`, `../..`, `~/Downloads/Slopgap*`, `~/Desktop/Slopgap*`):
 - **macOS / Linux:**
@@ -65,7 +65,7 @@ Find the folder containing `slopgap/other_harnesses/install_multi_harness.mjs` (
 
 ---
 
-### Step 3 — Install `/slopgap` for Codex
+### Step 3 - Install `/slopgap` for Codex
 
 1. Install into `~/.codex/skills/slopgap` using the bundled multi-harness installer:
    ```bash
@@ -80,7 +80,7 @@ Find the folder containing `slopgap/other_harnesses/install_multi_harness.mjs` (
 
 ---
 
-### Step 4 — Set Clean Codex Defaults & Add Non-Desktop Fallback
+### Step 4 - Set Clean Codex Defaults & Add Non-Desktop Fallback
 
 1. Set watcher defaults for Codex (monitor-only, no Desktop tab renaming or cross-tab messaging):
    ```bash
@@ -108,7 +108,7 @@ When running inside OpenAI Codex where `mcp__ccd_*` Claude Desktop session tools
 
 ---
 
-### Step 5 — Verify Installed Skill (Offline Self-Test + Status)
+### Step 5 - Verify Installed Skill (Offline Self-Test + Status)
 
 Run both commands against the **installed** `~/.codex/skills/slopgap` folder:
 ```bash
@@ -121,7 +121,7 @@ node ~/.codex/skills/slopgap/scripts/slopgap_poll.mjs --status
 
 ---
 
-### Step 6 — Hand Off Next Steps & Private Key Setup
+### Step 6 - Hand Off Next Steps & Private Key Setup
 
 Report the install path (`~/.codex/skills/slopgap`, plus `~/.agents/skills/slopgap` if mirrored), offline test pass count, and `--status` result:
 
@@ -139,7 +139,7 @@ Report the install path (`~/.codex/skills/slopgap`, plus `~/.agents/skills/slopg
 
 ## Part 3: Day-to-Day Usage in Codex (2-Tab Workflow)
 
-1. **Invoke the skill:** Use `$slopgap` (or `/slopgap` depending on your Codex UI) in a fresh tab — e.g. `$slopgap status` or `$slopgap audit codex:latest --dry-run`.
+1. **Invoke the skill:** Use `$slopgap` (or `/slopgap` depending on your Codex UI) in a fresh tab - e.g. `$slopgap status` or `$slopgap audit codex:latest --dry-run`.
 2. **Watch a live Codex session (2 tabs):**
    - **Tab 1 (Worker):** Work normally. Type `$slopgap` (or run `node ~/.codex/skills/slopgap/scripts/slopgap_poll.mjs --self-id --harness codex`) to get your session UUID.
    - **Tab 2 (Watcher):** Open a second Codex tab and run `$slopgap watch <SESSION_ID>` (or `codex:latest`).

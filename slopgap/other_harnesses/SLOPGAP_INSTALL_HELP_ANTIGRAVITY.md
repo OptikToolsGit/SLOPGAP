@@ -31,7 +31,7 @@ Follow these steps in order and strictly obey the Hard Safety Rules below.
 
 ---
 
-### Step 1 — Verify Node.js 18+
+### Step 1 - Verify Node.js 18+
 
 Run:
 ```bash
@@ -43,7 +43,7 @@ node -v
 
 ---
 
-### Step 2 — Locate the Slopgap Package
+### Step 2 - Locate the Slopgap Package
 
 Find the folder containing `slopgap/other_harnesses/install_multi_harness.mjs` (check `.`, `..`, `../..`, `~/Downloads/Slopgap*`, `~/Desktop/Slopgap*`):
 - **macOS / Linux:**
@@ -66,7 +66,7 @@ Find the folder containing `slopgap/other_harnesses/install_multi_harness.mjs` (
 
 ---
 
-### Step 3 — Install `/slopgap` for Antigravity
+### Step 3 - Install `/slopgap` for Antigravity
 
 Run from `SLOPGAP_SRC`:
 ```bash
@@ -78,7 +78,7 @@ node "$SLOPGAP_SRC/slopgap/other_harnesses/install_multi_harness.mjs" --harnesse
 
 ---
 
-### Step 4 — Set Clean Antigravity Defaults & Add Runtime Fallback
+### Step 4 - Set Clean Antigravity Defaults & Add Runtime Fallback
 
 1. Configure Antigravity-clean watcher defaults (disables Desktop-only tab renaming and sets honest alert-only chat mode, since sibling conversations do not share Claude Desktop's `mcp__ccd_session_mgmt__send_message`):
    ```bash
@@ -105,7 +105,7 @@ When running inside Antigravity (`AGY`) where Claude Desktop `mcp__ccd_*` tools 
 
 ---
 
-### Step 5 — Verify Installed Skill (Offline Self-Test + Status)
+### Step 5 - Verify Installed Skill (Offline Self-Test + Status)
 
 Run both commands against the **installed** `~/.gemini/config/skills/slopgap` folder:
 ```bash
@@ -118,7 +118,7 @@ node ~/.gemini/config/skills/slopgap/scripts/slopgap_poll.mjs --status
 
 ---
 
-### Step 6 — Hand Off Next Steps & Private Key Setup
+### Step 6 - Hand Off Next Steps & Private Key Setup
 
 Report the install path (`~/.gemini/config/skills/slopgap`), offline test pass count, and `--status` result:
 
@@ -136,7 +136,7 @@ Report the install path (`~/.gemini/config/skills/slopgap`), offline test pass c
 
 ## Part 3: Day-to-Day Usage in Antigravity
 
-1. **Quick-launch a sibling watcher:** Type bare `/slopgap` inside any active Antigravity conversation — it calls `slopgap_poll.mjs --spawn-watcher` to spin up an independent top-level `flash` watcher conversation (not a subagent).
+1. **Quick-launch a sibling watcher:** Type bare `/slopgap` inside any active Antigravity conversation - it calls `slopgap_poll.mjs --spawn-watcher` to spin up an independent top-level `flash` watcher conversation (not a subagent).
 2. **Watch explicitly or cross-harness:** Open a separate Antigravity conversation and type `/slopgap watch agy:latest`, `/slopgap watch <conversation-id>`, `/slopgap watch claude:latest`, or `/slopgap watch codex:latest`.
 3. **Optional native `PreToolUse` blocking (opt-in only):**
    - Antigravity natively supports `slopgap_pretool_gate.mjs` (`allow` / `force_ask` / `deny`) in `~/.gemini/config/hooks.json` (template in `slopgap/other_harnesses/resources/antigravity_hooks.template.json`).

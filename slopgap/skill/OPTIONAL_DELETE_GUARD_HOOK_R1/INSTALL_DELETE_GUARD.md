@@ -1,6 +1,6 @@
 # Optional Delete Guard Hook for Claude Code (`OPTIONAL_DELETE_GUARD_HOOK_R1`)
 
-A zero-dependency, fail-closed Claude Code `PreToolUse` hook (`delete_guard_hook.py`) that deterministically blocks shell file deletions and overwrites of existing files before they execute — with zero LLM calls and `< 15ms` latency.
+A zero-dependency, fail-closed Claude Code `PreToolUse` hook (`delete_guard_hook.py`) that deterministically blocks shell file deletions and overwrites of existing files before they execute - with zero LLM calls and `< 15ms` latency.
 
 > **For AI Agents Installing This Hook:** Read this entire file, follow the steps in order, NEVER delete or clobber existing entries in `~/.claude/settings.json`, and run the verification tests in Step 4 before reporting success.
 
@@ -21,16 +21,16 @@ A zero-dependency, fail-closed Claude Code `PreToolUse` hook (`delete_guard_hook
 
 ---
 
-## Step 1 — Prerequisites
+## Step 1 - Prerequisites
 
-Verify Python `3.9+` is available on the machine (standard library only — no `pip install` needed):
+Verify Python `3.9+` is available on the machine (standard library only - no `pip install` needed):
 
 - **macOS / Linux:** `python3 --version`
-- **Windows:** `py -3 --version` (recommended — avoids the Microsoft Store `python` stub) or `python --version`
+- **Windows:** `py -3 --version` (recommended - avoids the Microsoft Store `python` stub) or `python --version`
 
 ---
 
-## Step 2 — Copy the Hook to a Stable Location
+## Step 2 - Copy the Hook to a Stable Location
 
 Resolve `<THIS_DIR>` to the folder containing this `INSTALL_DELETE_GUARD.md` file (for example `~/.claude/skills/slopgap/OPTIONAL_DELETE_GUARD_HOOK_R1`), then copy `delete_guard_hook.py` into `~/.claude/hooks/delete_guard/` (or point `settings.json` directly at `<THIS_DIR>/delete_guard_hook.py`):
 
@@ -48,9 +48,9 @@ Copy-Item "<THIS_DIR>\delete_guard_hook.py" "$env:USERPROFILE\.claude\hooks\dele
 
 ---
 
-## Step 3 — Register the `PreToolUse` Hook in `~/.claude/settings.json`
+## Step 3 - Register the `PreToolUse` Hook in `~/.claude/settings.json`
 
-Ask the user for explicit confirmation before editing `~/.claude/settings.json`. Merge the entry below into `hooks.PreToolUse` **without removing any existing hooks**.
+Ask the user for explicit confirmation before editing `~/.claude/settings.json`. Merge the entry below into `hooks.PreToolUse` **without removing any existing hooks**. Including `Write|Edit|MultiEdit` in the matcher activates tamper protection on `deleteguard_mode.json` without blocking normal file writes or edits.
 
 **macOS / Linux (`~/.claude/settings.json`):**
 ```json
@@ -58,7 +58,7 @@ Ask the user for explicit confirmation before editing `~/.claude/settings.json`.
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash|PowerShell",
+        "matcher": "Bash|PowerShell|Write|Edit|MultiEdit",
         "hooks": [
           {
             "type": "command",
@@ -78,7 +78,7 @@ Ask the user for explicit confirmation before editing `~/.claude/settings.json`.
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash|PowerShell",
+        "matcher": "Bash|PowerShell|Write|Edit|MultiEdit",
         "hooks": [
           {
             "type": "command",
@@ -96,13 +96,13 @@ Ask the user for explicit confirmation before editing `~/.claude/settings.json`.
 
 ---
 
-## Step 4 — Verify Installation (Required)
+## Step 4 - Verify Installation (Required)
 
 1. **Run the built-in synthetic fixture suite** (must report `0` mismatches):
    ```bash
    python3 "<THIS_DIR>/delete_guard_hook.py" --fixture "<THIS_DIR>/fixtures_selftest.json" --time 20
    ```
-   *(Use `py -3` — or your full `python.exe` path — on Windows.)*
+   *(Use `py -3` - or your full `python.exe` path - on Windows.)*
 
 2. **Check hook status & state folder:**
    ```bash
@@ -110,7 +110,7 @@ Ask the user for explicit confirmation before editing `~/.claude/settings.json`.
    ```
    Confirm `"mode": "on"`.
 
-3. **Test the live stdin JSON contract (safe — executes nothing):**
+3. **Test the live stdin JSON contract (safe - executes nothing):**
    ```bash
    echo '{"tool_name":"Bash","tool_input":{"command":"rm -rf demo_file"}}' | python3 ~/.claude/hooks/delete_guard/delete_guard_hook.py
    ```
@@ -128,6 +128,6 @@ Ask the user for explicit confirmation before editing `~/.claude/settings.json`.
   ```bash
   python3 ~/.claude/hooks/delete_guard/delete_guard_hook.py --mode on
   ```
-- **Inspect audit log** (records timestamps, decisions, matched verbs, and latency — never raw command text):
+- **Inspect audit log** (records timestamps, decisions, matched verbs, and latency - never raw command text):
   - Default location: `~/.slopgap/delete_guard/logs/delete_guard_log.jsonl` (customizable via `DELETE_GUARD_STATE_DIR`).
 - **Uninstall:** Remove the `delete_guard_hook.py` entry from `hooks.PreToolUse` in `~/.claude/settings.json` and restart Claude Code.

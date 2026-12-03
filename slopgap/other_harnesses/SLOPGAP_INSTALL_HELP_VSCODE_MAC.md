@@ -32,7 +32,7 @@ Follow these steps in order and strictly obey the Hard Safety Rules below.
 
 ---
 
-### Step 1 — Confirm Claude Code Surface & Default macOS Path
+### Step 1 - Confirm Claude Code Surface & Default macOS Path
 
 1. Verify you are **Anthropic's Claude Code** (VS Code extension or Claude Code CLI).
    - If you are a different tool (e.g., GitHub Copilot, Cline, Roo Code, Cursor), **STOP** and tell the user `/slopgap` requires Claude Code because it loads `~/.claude/skills/slopgap/SKILL.md` and reads `~/.claude/projects/<encoded-cwd>/<uuid>.jsonl`.
@@ -46,7 +46,7 @@ Follow these steps in order and strictly obey the Hard Safety Rules below.
 
 ---
 
-### Step 2 — Verify Node.js 18+ Inside VS Code's Shell `PATH`
+### Step 2 - Verify Node.js 18+ Inside VS Code's Shell `PATH`
 
 Run inside your Bash tool:
 ```bash
@@ -65,7 +65,7 @@ node -v
 
 ---
 
-### Step 3 — Locate the Slopgap Folder
+### Step 3 - Locate the Slopgap Folder
 
 Look for `slopgap/install.mjs` in the current workspace, parent folders, or common Mac download folders:
 ```bash
@@ -79,18 +79,18 @@ done
 
 ---
 
-### Step 4 — Install `/slopgap` to `~/.claude/skills/slopgap`
+### Step 4 - Install `/slopgap` to `~/.claude/skills/slopgap`
 
 Run from `SLOPGAP_SRC`:
 ```bash
 node "$SLOPGAP_SRC/slopgap/install.mjs" --yes
 ```
 
-*(Note: The installer output says "Claude Code Desktop". That is expected — the Claude Code VS Code extension uses the exact same `~/.claude/skills/slopgap` directory.)*
+*(Note: The installer output says "Claude Code Desktop". That is expected - the Claude Code VS Code extension uses the exact same `~/.claude/skills/slopgap` directory.)*
 
 ---
 
-### Step 5 — Set Clean VS Code Defaults & Add Non-Desktop Fallback
+### Step 5 - Set Clean VS Code Defaults & Add Non-Desktop Fallback
 
 1. Configure watcher defaults cleanly via Slopgap's own config command (disables Desktop-only tab renaming and sets honest watcher-chat alert mode because VS Code has no cross-tab `send_message` tool):
    ```bash
@@ -121,7 +121,7 @@ When running inside the Claude Code VS Code extension or terminal CLI where `mcp
 
 ---
 
-### Step 6 — Verify Installed Skill (Offline Self-Test + Status)
+### Step 6 - Verify Installed Skill (Offline Self-Test + Status)
 
 Run both commands against the **installed** `~/.claude/skills/slopgap` folder:
 ```bash
@@ -134,7 +134,7 @@ node "$HOME/.claude/skills/slopgap/scripts/slopgap_poll.mjs" --status
 
 ---
 
-### Step 7 — Hand Off Next Steps & Private Key Setup
+### Step 7 - Hand Off Next Steps & Private Key Setup
 
 Report the install path (`~/.claude/skills/slopgap`), offline test pass count, and `--status` result to the user:
 
@@ -144,7 +144,7 @@ Report the install path (`~/.claude/skills/slopgap`), offline test pass count, a
     ```bash
     node ~/.claude/skills/slopgap/scripts/slopgap_wizard.mjs --key
     ```
-    *(Or double-click `SLOPGAP_MAC_SETUP.command` in Finder — if macOS Gatekeeper blocks a downloaded zip on first double-click, click **Open Anyway** in **System Settings -> Privacy & Security**. Interactive terminal fallback: `node ~/.claude/skills/slopgap/scripts/slopgap_poll.mjs --setup`.)*
+    *(Or double-click `SLOPGAP_MAC_SETUP.command` in Finder - if macOS Gatekeeper blocks a downloaded zip on first double-click, click **Open Anyway** in **System Settings -> Privacy & Security**. Interactive terminal fallback: `node ~/.claude/skills/slopgap/scripts/slopgap_poll.mjs --setup`.)*
   - Remind them `/slopgap audit latest --dry-run` works offline right away with zero API key.
 - Tell the user to open a **fresh Claude Code tab** (or run `Cmd+Shift+P` -> `Developer: Reload Window` if `/slopgap` does not appear immediately).
 
@@ -154,7 +154,7 @@ Report the install path (`~/.claude/skills/slopgap`), offline test pass count, a
 
 1. **Test the install:** In a fresh Claude Code tab, run `/slopgap status` or `/slopgap audit latest --dry-run`.
 2. **Start a live watch (2 tabs):**
-   - **Tab 1 (Worker):** Work normally. When you want to watch it, type `/slopgap` — it auto-detects the session ID and prints `/slopgap watch <SESSION_ID>`.
+   - **Tab 1 (Worker):** Work normally. When you want to watch it, type `/slopgap` - it auto-detects the session ID and prints `/slopgap watch <SESSION_ID>`.
    - **Tab 2 (Watcher):** Open a second Claude Code tab (`Cmd+Shift+P` -> **Claude Code: Open in New Tab**, or open a second integrated terminal tab with `claude --model claude-sonnet-5-5 --effort medium`) and paste `/slopgap watch <SESSION_ID>`.
 3. **What works vs. Desktop differences in VS Code:**
    - **Works:** Full 225-check live `JEV` drift watching (~2–4s wakeups), subagent tracking, `HANDOFF.md` successor tracking, `/slopgap audit`, `/slopgap inspect`, `/slopgap spend`, `/slopgap settings`, and end-of-run `PGCR` scoreboards.

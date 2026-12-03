@@ -16,7 +16,7 @@ Follow these 5 simple steps:
 ## Step 3: Create an API Key
 1. In the console sidebar, open **Keys** (API Keys).
 2. Click **Create API Key** and name it something memorable like `slopgap-local`.
-3. **Copy the key immediately** — TypeSafe only shows the full secret once.
+3. **Copy the key immediately** - TypeSafe only shows the full secret once.
    - Never paste your API key into a public chat, screenshot, or git repository.
 
 ## Step 4: Connect Your Key to `/slopgap`
@@ -30,17 +30,17 @@ Choose whichever method feels easiest:
     node "<SLOPGAP_SCRIPTS>/slopgap_wizard.mjs" --key
     ```
     *(Or from the downloaded repo root: `node slopgap/setup_wizard.mjs --key`.)*
-- **Option B — Guided Terminal Setup:**
+- **Option B - Guided Terminal Setup:**
   Run:
   ```bash
   node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --setup
   ```
-- **Option C — Environment Variable (Power Users):**
+- **Option C - Environment Variable (Power Users):**
   - **Mac / Linux (`~/.zshrc` or `~/.bashrc`):**
     ```bash
     export TYPESAFE_API_KEY="your-key-here"
     ```
-  - **Windows (PowerShell — saves for your user account):**
+  - **Windows (PowerShell - saves for your user account):**
     ```powershell
     [Environment]::SetEnvironmentVariable("TYPESAFE_API_KEY", "your-key-here", "User")
     ```

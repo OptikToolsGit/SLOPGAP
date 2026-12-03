@@ -215,9 +215,9 @@ async function main() {
       console.log(th.orange('              v'));
       console.log(th.rule(70));
       console.log(th.white('  [ STEP 2 OF 3 ] STARTING SENSITIVITY PRESET'));
-      console.log('    [1] Balanced (Recommended) — catches real drift, quiet on normal work');
-      console.log('    [2] Strict                 — tighter bands for high-stakes or overnight runs');
-      console.log('    [3] Relaxed                — fewer borderline nudges during early drafts');
+      console.log('    [1] Balanced (Recommended) - catches real drift, quiet on normal work');
+      console.log('    [2] Strict                 - tighter bands for high-stakes or overnight runs');
+      console.log('    [3] Relaxed                - fewer borderline nudges during early drafts');
       const pAns = (await ask(rl, '\n  Choose preset [1/2/3, default 1]: ')).trim();
       const map = { '1': 'balanced', '2': 'strict', '3': 'relaxed', balanced: 'balanced', strict: 'strict', relaxed: 'relaxed' };
       const curCfg = loadConfig();
@@ -245,7 +245,7 @@ async function main() {
         console.log('  When you are ready to sign up at typesafe.ai and paste your JEV API key,');
         console.log('  open the visual guide and launch the private localhost Web Setup Wizard:');
       }
-      console.log(`    ${th.white('Guide:')}      docs/STEP2_JEV_GUIDE.pdf   (visual JEV guide — works on Windows & Mac)`);
+      console.log(`    ${th.white('Guide:')}      docs/STEP2_JEV_GUIDE.pdf   (visual JEV guide - works on Windows & Mac)`);
       console.log(`    ${th.white('Web Wizard:')} node slopgap/setup_wizard.mjs --key   (small browser window, Win & Mac)`);
       console.log(`    ${th.white('Terminal:')}   node slopgap/skill/scripts/slopgap_poll.mjs --setup`);
       console.log(th.muted('  (Never paste API keys into chat. Without a key, /slopgap still works offline via `--dry-run`.)'));

@@ -216,9 +216,9 @@ async function main() {
       console.log(th.orange('              v'));
       console.log(th.rule(70));
       console.log(th.white('  [ STEP 2 OF 3 ] STARTING SENSITIVITY PRESET'));
-      console.log('    [1] Balanced (Recommended) — catches real drift, quiet on normal work');
-      console.log('    [2] Strict                 — tighter bands for high-stakes or overnight runs');
-      console.log('    [3] Relaxed                — fewer borderline nudges during early drafts');
+      console.log('    [1] Balanced (Recommended) - catches real drift, quiet on normal work');
+      console.log('    [2] Strict                 - tighter bands for high-stakes or overnight runs');
+      console.log('    [3] Relaxed                - fewer borderline nudges during early drafts');
       const pAns = (await ask(rl, '\n  Choose preset [1/2/3, default 1]: ')).trim();
       const map = { '1': 'balanced', '2': 'strict', '3': 'relaxed', balanced: 'balanced', strict: 'strict', relaxed: 'relaxed' };
       const curCfg = loadConfig();

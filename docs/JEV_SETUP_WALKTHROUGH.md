@@ -3,7 +3,7 @@
 Welcome! This guide walks you step-by-step through connecting **TypeSafe JEV**, the fast, ultra-low-cost decision model that powers `/slopgap`'s semantic alignment checks.
 
 > **Do I need JEV right away?**
-> No! Even without a JEV key, `/slopgap` works immediately in **offline `--dry-run` mode** (catching fabricated quotes, broken `file:line` citations, delete commands, out-of-repo writes, test edits, and post-test changes). Connecting JEV unlocks the full parallel semantic engine (225 single-fact checks, 663 shuffled wordings, zero-trimming sliding windows across 100% of long thinking and chat, and full 79-question end-of-run PGCR scoreboards).
+> No! Even without a JEV key, `/slopgap` works immediately in **offline `--dry-run` mode** (catching fabricated quotes, broken `file:line` citations, delete commands, out-of-repo writes, test edits, and post-test changes). Connecting JEV unlocks the full parallel semantic engine (234 atomic trio checks / 702 shuffled wordings plus 3 rubric scores and 1 pre-tool classifier, zero-trimming sliding windows across 100% of long thinking and chat, and full 81-question end-of-run PGCR scoreboards).
 
 ---
 
@@ -17,7 +17,7 @@ Unlike big chat LLMs that generate essays, **TypeSafe JEV (`jev-1.14.0`)** is a 
 
 | Usage Pattern | Estimated Input Tokens | Estimated Cost (USD) |
 |---|---|---|
-| 1 audited agent turn (all 8 calls) | ~18,000 - 25,000 tokens | **~$0.001** (a tenth of a cent) |
+| 1 audited agent turn (all 9 calls) | ~18,000 - 25,000 tokens | **~$0.001** (a tenth of a cent) |
 | 1 hour of active session watch (12 polls) | ~240,000 tokens | **~$0.01** (one cent) |
 | Full 8-hour workday watched continuously | ~1,900,000 tokens | **~$0.08** (eight cents) |
 | **$5 prepaid credit pack** | ~119,000,000 tokens | **~5,000+ audited turns** |
@@ -45,7 +45,7 @@ You can track your exact local spend anytime inside chat with **`/slopgap spend`
 
 1. Inside the TypeSafe Console, click **Keys** (API Keys).
 2. Click **Create API Key** and give it a clear label such as `slopgap-laptop`.
-3. **Copy the API key immediately** — for your security, TypeSafe displays the full key only once.
+3. **Copy the API key immediately** - for your security, TypeSafe displays the full key only once.
 
 > **Security Tip:** Treat your API key like a password. Never paste it into a public issue, screenshot, or git commit. `/slopgap` never prints or logs your key.
 
@@ -69,7 +69,7 @@ node slopgap/skill/scripts/slopgap_poll.mjs --setup
 ```
 Paste your key (hidden while typing), and `/slopgap` immediately tests your live connection.
 
-### Option C — Environment Variable (For Power Users)
+### Option C - Environment Variable (For Power Users)
 If you already manage keys via environment variables, `/slopgap` automatically reads `TYPESAFE_API_KEY` (or `TYPESAFE_AI_API_KEY`) first:
 
 - **macOS / Linux (`~/.zshrc` or `~/.bashrc`):**

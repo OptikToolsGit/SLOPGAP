@@ -33,7 +33,7 @@ Follow these steps in order and strictly obey the Hard Safety Rules below.
 
 ---
 
-### Step 1 — Verify Underlying Harness(es) & Node.js 18+
+### Step 1 - Verify Underlying Harness(es) & Node.js 18+
 
 1. Check Node.js 18+ and detect which underlying CLI harness folders exist:
    ```bash
@@ -46,7 +46,7 @@ Follow these steps in order and strictly obey the Hard Safety Rules below.
 
 ---
 
-### Step 2 — Locate the Slopgap Package
+### Step 2 - Locate the Slopgap Package
 
 Find the folder containing `slopgap/other_harnesses/install_multi_harness.mjs`:
 - **macOS / Linux:**
@@ -69,7 +69,7 @@ Find the folder containing `slopgap/other_harnesses/install_multi_harness.mjs`:
 
 ---
 
-### Step 3 — Install `/slopgap` Into the Detected Harness Folder(s)
+### Step 3 - Install `/slopgap` Into the Detected Harness Folder(s)
 
 Run from `SLOPGAP_SRC` for whichever underlying backend(s) exist (`claude`, `codex`, or `claude,codex`):
 ```bash
@@ -80,7 +80,7 @@ node "$SLOPGAP_SRC/slopgap/other_harnesses/install_multi_harness.mjs" --harnesse
 
 ---
 
-### Step 4 — Set Clean T3 Code Defaults & Add Non-Desktop Fallback
+### Step 4 - Set Clean T3 Code Defaults & Add Non-Desktop Fallback
 
 1. Set watcher defaults cleanly via Slopgap's config command (T3 Code threads do not expose Claude Desktop `mcp__ccd_*` session renaming or cross-thread messaging):
    ```bash
@@ -108,7 +108,7 @@ When running inside T3 Code (wrapping local Claude Code or Codex CLI threads) wh
 
 ---
 
-### Step 5 — Verify Installed Skill (Offline Self-Test + Status)
+### Step 5 - Verify Installed Skill (Offline Self-Test + Status)
 
 Run both commands against the **installed** skill folder:
 ```bash
@@ -121,7 +121,7 @@ node <INSTALLED_SLOPGAP_SCRIPTS>/slopgap_poll.mjs --status
 
 ---
 
-### Step 6 — Hand Off Next Steps & Private Key Setup
+### Step 6 - Hand Off Next Steps & Private Key Setup
 
 Report the install path(s), offline test pass count, and `--status` result:
 
@@ -139,7 +139,7 @@ Report the install path(s), offline test pass count, and `--status` result:
 
 ## Part 3: Day-to-Day Usage in T3 Code (2-Thread Workflow)
 
-1. **Thread 1 (Worker):** Code normally in a Claude Code or Codex thread (including T3 Code Git worktrees). When you want to watch it, run `/slopgap` (Claude) or `$slopgap` (Codex) — it detects the exact session UUID for that worktree/thread and prints the watch command.
+1. **Thread 1 (Worker):** Code normally in a Claude Code or Codex thread (including T3 Code Git worktrees). When you want to watch it, run `/slopgap` (Claude) or `$slopgap` (Codex) - it detects the exact session UUID for that worktree/thread and prints the watch command.
 2. **Thread 2 (Watcher):** Open a second T3 Code thread (recommended: Claude Sonnet at medium effort, or a second Codex thread) and paste `/slopgap watch <SESSION_ID>` (or `$slopgap watch <SESSION_ID>`).
 3. **What works vs. Desktop differences:**
    - **Works:** Full 225-check live `JEV` drift watching on Claude Code and Codex threads (including worktrees), subagent tracking, `CLAUDE.md` / `AGENTS.md` standing rules, `--audit`, `--inspect`, `--spend`, `--settings`, and end-of-run `PGCR` scoreboards.

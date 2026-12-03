@@ -1,6 +1,6 @@
 # Install `/slopgap` for Paseo (Local & Remote Daemon Hosts)
 
-Hand this file to an agent running inside **Paseo** (or run it on your Paseo daemon machine). Paseo orchestrates underlying providers — primarily **Claude Code** and **OpenAI Codex** — and **natively supports both auto-spawning watcher agents (`create_agent`) and live worker nudges/holds (`send_agent_prompt`)**.
+Hand this file to an agent running inside **Paseo** (or run it on your Paseo daemon machine). Paseo orchestrates underlying providers - primarily **Claude Code** and **OpenAI Codex** - and **natively supports both auto-spawning watcher agents (`create_agent`) and live worker nudges/holds (`send_agent_prompt`)**.
 
 > **Topology Rule (Important):** Install `/slopgap`, Node.js 18+, and your TypeSafe JEV key **on the Paseo daemon host machine** where your agents actually run (not on a phone/client device connected remotely). For a live watch, the watcher agent and watched worker agent must run on the **same Paseo daemon host** so `slopgap_poll.mjs` can read the worker's local `.jsonl` transcript file.
 
@@ -33,7 +33,7 @@ Follow these steps in order and strictly obey the Hard Safety Rules below.
 
 ---
 
-### Step 1 — Confirm Daemon Host, Providers & Node.js 18+
+### Step 1 - Confirm Daemon Host, Providers & Node.js 18+
 
 1. Check which underlying providers are installed on this Paseo daemon host and verify Node.js 18+:
    ```bash
@@ -45,7 +45,7 @@ Follow these steps in order and strictly obey the Hard Safety Rules below.
 
 ---
 
-### Step 2 — Locate the Slopgap Package on the Daemon Host
+### Step 2 - Locate the Slopgap Package on the Daemon Host
 
 Find the folder containing `slopgap/other_harnesses/install_multi_harness.mjs`:
 - **macOS / Linux:**
@@ -68,7 +68,7 @@ Find the folder containing `slopgap/other_harnesses/install_multi_harness.mjs`:
 
 ---
 
-### Step 3 — Install `/slopgap` Into Paseo's Underlying Provider Folder(s)
+### Step 3 - Install `/slopgap` Into Paseo's Underlying Provider Folder(s)
 
 Paseo agents load skills from their underlying provider directories on the daemon host:
 - **Claude provider detected (`~/.claude`):** installs to `~/.claude/skills/slopgap`
@@ -82,7 +82,7 @@ node "$SLOPGAP_SRC/slopgap/other_harnesses/install_multi_harness.mjs" --harnesse
 
 ---
 
-### Step 4 — Set Clean Paseo Defaults & Add Paseo Runtime Fallback
+### Step 4 - Set Clean Paseo Defaults & Add Paseo Runtime Fallback
 
 1. Keep `worker_correction_mode` at `NUDGE` (Paseo supports live cross-agent nudging via `send_agent_prompt`!) and disable Desktop-only auto-rename (Paseo titles are set at `create_agent` time or via `update_agent`):
    ```bash
@@ -109,7 +109,7 @@ When running inside a Paseo-managed agent where Paseo MCP tools (`create_agent`,
 
 ---
 
-### Step 5 — Verify Installed Skill (Offline Self-Test + Status)
+### Step 5 - Verify Installed Skill (Offline Self-Test + Status)
 
 Run against the **installed** skill folder:
 ```bash
@@ -122,7 +122,7 @@ node <INSTALLED_SLOPGAP_SCRIPTS>/slopgap_poll.mjs --status
 
 ---
 
-### Step 6 — Hand Off Next Steps & Private Key Setup
+### Step 6 - Hand Off Next Steps & Private Key Setup
 
 Report the install path(s), offline test pass count, and `--status` result:
 
@@ -137,7 +137,7 @@ Report the install path(s), offline test pass count, and `--status` result:
 
 ## Part 3: Day-to-Day Usage in Paseo
 
-1. **Auto-spawn a watcher from inside a worker agent:** Type `/slopgap` (or `$slopgap` on Codex) — Paseo spawns a mid-tier watcher agent (`medium` thinking, `notifyOnFinish: false`) on the same host.
+1. **Auto-spawn a watcher from inside a worker agent:** Type `/slopgap` (or `$slopgap` on Codex) - Paseo spawns a mid-tier watcher agent (`medium` thinking, `notifyOnFinish: false`) on the same host.
 2. **Or launch from the Paseo CLI:**
    ```bash
    paseo run --provider claude/claude-sonnet-5-5 --thinking medium --no-wait "/slopgap watch <SESSION_ID>"

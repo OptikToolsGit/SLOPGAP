@@ -159,7 +159,6 @@ function parseArgs(argv) {
     toStep: 999999,
     dryRun: false,
     json: false,
-    autoVoice: false,
     finalizeReason: '',
     applyHooks: false,
     modeAction: 'show',
@@ -309,7 +308,6 @@ function parseArgs(argv) {
     else if (a === '--full-backfill') opts.fullBackfill = true;
     else if (a === '--start-banner') opts.showStartBanner = true;
     else if (a === '--end-review' || a === '--force-end-review') opts.forceEndReview = true;
-    else if (a === '--auto-voice') opts.autoVoice = true;
     else if (a === '--finalize') opts.finalizeReason = argv[++i] || 'ended';
     else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--json') opts.json = true;
@@ -2385,7 +2383,6 @@ async function runStatefulPoll(opts, { captureOutput = false } = {}) {
     const contractPath = path.join(watchDir, 'MISSION_CONTRACT.json');
     const rulingsPath = path.join(watchDir, 'SLOPGAP_RULINGS.jsonl');
     const heartbeatPath = path.join(watchDir, 'WATCHER_HEARTBEAT.jsonl');
-    const voicePath = path.join(watchDir, 'VOICE_ALERTS_R1.jsonl');
     const alertPayloadsPath = path.join(watchDir, 'SLOPGAP_ALERT_PAYLOADS.jsonl');
     const warningsLedgerPath = path.join(watchDir, 'WARNINGS_LEDGER_R1.jsonl');
     const watchItemsPath = path.join(watchDir, 'WATCH_ITEMS_LEDGER_R1.jsonl');
@@ -2585,7 +2582,6 @@ async function runStatefulPoll(opts, { captureOutput = false } = {}) {
     let anyHardAlert = false;
     let anyShownReview = false;
     let anyHighSeverityDigestHit = false;
-    let voicedEvent = null;
     let completionAuditTriggered = false;
     let preEndNudgeTriggered = false;
     let preEndNudgeInfo = null;
@@ -3048,10 +3044,6 @@ async function runStatefulPoll(opts, { captureOutput = false } = {}) {
     }
 
     if (leadTurnState.voiceKind && cursors.last_voice_state !== leadTurnState.voiceKind) {
-      if (opts.autoVoice) {
-        appendJsonl(voicePath, { ts: new Date().toISOString(), code: activeShortCode, kind: leadTurnState.voiceKind });
-        voicedEvent = leadTurnState.voiceKind;
-      }
       cursors.last_voice_state = leadTurnState.voiceKind;
     } else if (!leadTurnState.voiceKind && ['WORKING', 'WAITING_SUBAGENTS', 'WAITING_BACKGROUND'].includes(leadTurnState.state)) {
       cursors.last_voice_state = null;
@@ -3418,7 +3410,6 @@ async function runStatefulPoll(opts, { captureOutput = false } = {}) {
     if (cursors.uninspected_hard_alerts.length) {
       emit(`UNINSPECTED_HARD_ALERTS: ${cursors.uninspected_hard_alerts.map((h) => `${h.member}@${h.steps}(${h.signals.join(',')})`).join(' ; ')}`);
     }
-    if (voicedEvent) emit(`VOICE_WRITTEN: ${activeShortCode} ${voicedEvent} -> ${voicePath}`);
     if (cursors.consecutive_idle_polls >= 3 && !autoStopReason) emit(`IDLE_HINT: ${cursors.consecutive_idle_polls} empty polls in a row (eligible for 15m backup cron)`);
 
     const compactLine = (txt, limit) => redactText(String(txt || '')).text.replace(/\s+/g, ' ').trim().slice(0, limit);
