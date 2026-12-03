@@ -1,0 +1,18 @@
+{
+  "_comment": "OPTIONAL DISABLED TEMPLATE for Antigravity hooks.json. Set enabled to true and update the script path ONLY if you want real-time PreToolUse blocking before file edits or shell commands run.",
+  "slopgap-guard": {
+    "enabled": false,
+    "PreToolUse": [
+      {
+        "matcher": "read_file|write_file|edit_file|run_command|invoke_subagent|swarm",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"~/.gemini/config/skills/slopgap/scripts/slopgap_pretool_gate.mjs\"",
+            "timeout": 12
+          }
+        ]
+      }
+    ]
+  }
+}

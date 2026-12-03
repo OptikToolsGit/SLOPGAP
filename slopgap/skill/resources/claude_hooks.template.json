@@ -1,0 +1,17 @@
+{
+  "_comment": "OPTIONAL TEMPLATE for Claude Code ~/.claude/settings.json. Merge the PreToolUse block under hooks ONLY if you want real-time PreToolUse confirmation before mutating actions. Replace <HOME> with your home folder path (or %USERPROFILE% on Windows).",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Read|Write|Edit|MultiEdit|Bash|PowerShell|Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"<HOME>/.claude/skills/slopgap/scripts/slopgap_pretool_gate.mjs\"",
+            "timeout": 12
+          }
+        ]
+      }
+    ]
+  }
+}

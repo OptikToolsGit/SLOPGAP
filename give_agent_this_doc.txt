@@ -1,0 +1,144 @@
+========================================================================
+  GIVE THIS FILE TO CLAUDE CODE DESKTOP TO INSTALL /SLOPGAP
+  (Works on Windows, macOS & Linux)
+  Skill by Optik Media and Design  |  https://optik.media
+========================================================================
+
+========================================================================
+PART 1: FOR HUMANS - WHAT YOU DO (3 SIMPLE STEPS)
+========================================================================
+
+STEP 1 - INSTALL /SLOPGAP (VISUAL WINDOW OR CLAUDE CHAT)
+  * Easiest visual setup (no terminal needed):
+      - Windows: Double-click  SLOPGAP_WIN_SETUP.cmd
+      - macOS:   Double-click  SLOPGAP_MAC_SETUP.command
+      (Opens a small local browser window with 4 numbered setup pages.)
+
+  * Or let Claude install it for you:
+      Open Claude Code Desktop, attach or drag this file
+      (`give_agent_this_doc.txt`) into chat, and say:
+
+        "Read give_agent_this_doc.txt in this folder and install /slopgap for me."
+
+      Claude checks Node.js, copies the skill files into
+      `~/.claude/skills/slopgap`, and runs an offline self-test automatically.
+
+STEP 2 - CONNECT YOUR TYPESAFE JEV KEY (NEVER PASTE KEYS IN CHAT!)
+  * Open `docs/STEP2_JEV_GUIDE.pdf` in this folder to create a free TypeSafe
+    account and generate an API key ($0.042 per 1M input tokens; output
+    tokens are FREE; ~$0.001 per audited turn across all 225 checks).
+  * Paste your key ONLY into the private local Slopgap Setup Wizard
+    (double-click `SLOPGAP_WIN_SETUP.cmd` / `SLOPGAP_MAC_SETUP.command`, or run
+    `node slopgap/setup_wizard.mjs --key`). It runs strictly on
+    your own computer (`127.0.0.1`), saves your key privately, and tests
+    the live connection.
+  * No key yet? `/slopgap` works right away offline using `--dry-run`.
+
+STEP 3 - START USING /SLOPGAP
+  * Open a FRESH chat tab (or restart Claude Code Desktop if `/slopgap`
+    does not show up right away) so it loads the new skill.
+  * Type `/slopgap status` to confirm your connection, or type `/slopgap`
+    inside any active session to start watching it.
+  * Once watching, type `SLOPGAP_HARD`, `SLOPGAP_NUDGE`, `SLOPGAP_LOG`,
+    `SLOPGAP_COMPACT`, `SLOPGAP_VERBOSE`, `SLOPGAP_RENAME OFF/ON`,
+    `SLOPGAP_QBLOCK ON/OFF`, `SLOPGAP_EMOJIS ON/OFF`, `SLOPGAP_QUIET <N>m`,
+    or `SLOPGAP_FINISH OFF/ON`
+    anytime in the watcher chat to change live behavior.
+
+
+========================================================================
+PART 2: FOR CLAUDE CODE DESKTOP - EXACT INSTALL RUNBOOK
+========================================================================
+
+Follow these steps in order from the root of this folder, and strictly
+obey the Hard Safety Rules below.
+
+STEP 1 - VERIFY NODE.JS 18+
+  Run:
+    node -v
+
+  - `/slopgap` has ZERO third-party npm dependencies (pure Node.js 18+
+    built-in modules only; do NOT run `npm install`).
+  - If `node` is missing or older than v18, stop and tell the user to
+    install the free Node.js LTS release from https://nodejs.org, then
+    re-run after restarting Claude Code Desktop.
+
+STEP 2 - INSTALL THE /SLOPGAP SKILL
+  Run from the root of this folder:
+    node slopgap/install.mjs --yes
+
+  This installs `slopgap/skill/` into:
+    - Claude Code Desktop:  ~/.claude/skills/slopgap
+
+  (Optional flags: `--project /path/to/repo`, `--dry-run`, or `--uninstall`.)
+
+STEP 3 - VERIFY THE INSTALLATION (OFFLINE SELF-TEST + STATUS)
+  Run both commands from the root of this folder:
+    node slopgap/skill/scripts/slopgap_test.mjs --offline
+    node slopgap/skill/scripts/slopgap_poll.mjs --status
+
+  - The offline verification suite MUST pass 100% with 0 network calls.
+  - `--status` reports either `CONNECTED` (key already configured) or
+    `MISSING_KEY` (expected on first-time install before Step 4).
+
+STEP 4 - LAUNCH THE PRIVATE LOCAL KEY WIZARD (IF MISSING_KEY)
+  If `--status` reports `MISSING_KEY` (or the user wants to paste/update
+  their TypeSafe JEV key visually):
+  1. Tell the user to open `docs/STEP2_JEV_GUIDE.pdf` in this folder to create
+     their TypeSafe account & API key at https://console.typesafe.ai.
+  2. Tell the user they can double-click `SLOPGAP_WIN_SETUP.cmd` (Windows)
+     or `SLOPGAP_MAC_SETUP.command` (macOS), OR launch the localhost Setup
+     Wizard directly on the Key Setup page:
+       node slopgap/setup_wizard.mjs --key
+     (If running inside a restricted terminal sandbox that blocks opening
+     a browser window, hand the user that command or the terminal prompt:
+       node slopgap/skill/scripts/slopgap_poll.mjs --setup)
+  3. Remind the user that even without a key, `/slopgap` works right away
+     offline with `--dry-run`.
+
+STEP 5 - GIVE THE USER CLEAR NEXT STEPS
+  Confirm `~/.claude/skills/slopgap` was installed, confirm the offline test
+  count passed, and tell the user:
+  - Open a fresh chat tab (or restart Claude Code Desktop) so `/slopgap` loads.
+  - Try `/slopgap status`, `/slopgap spend`, `/slopgap settings`, `/slopgap audit latest --dry-run`,
+    or type `/slopgap` inside any live working session to start watching it.
+
+
+========================================================================
+HARD SAFETY RULES FOR INSTALLING AGENTS (NON-NEGOTIABLE)
+========================================================================
+1. NEVER ask the user to paste their TypeSafe API key into chat (chat
+   transcripts are written to disk). Always use `SLOPGAP_WIN_SETUP.cmd` /
+   `SLOPGAP_MAC_SETUP.command`, `slopgap/setup_wizard.mjs --key`, their own
+   interactive terminal (`slopgap_poll.mjs --setup`), or their own
+   `TYPESAFE_API_KEY` environment variable.
+2. NEVER print, log, read aloud, or echo `TYPESAFE_API_KEY` or the
+   contents of `~/.slopgap/credentials.json` (verify presence only).
+3. NEVER enable `PreToolUse` blocking hooks (`--apply-hooks` or
+   `~/.claude/settings.json`) unless the user explicitly asks for
+   blocking hooks.
+4. NEVER delete or modify unrelated user files.
+
+
+========================================================================
+REFERENCE FILES IN THIS PACKAGE
+========================================================================
+  SLOPGAP_WIN_SETUP.cmd                         Double-click setup launcher (Windows)
+  SLOPGAP_MAC_SETUP.command                     Double-click setup launcher (macOS)
+  give_agent_this_doc.txt                       This setup file (human + Claude)
+  README.md                                     Quick overview & command list
+  docs/STEP2_JEV_GUIDE.pdf                      Visual TypeSafe JEV key guide
+  docs/SLOPGAP_PRODUCT_CARD.pdf                 Printable 225-check product card
+  docs/PRIVACY_AND_SAFETY.md                    Full security, redaction & network map
+  docs/JEV_SETUP_WALKTHROUGH.md                 Written JEV guide & troubleshooting
+  docs/assets/SLOPGAP_PRODUCT_CARD.png          1-page visual card (225 checks)
+  slopgap/setup_wizard.mjs                      Localhost Web Setup Wizard (Win/Mac/Linux)
+  slopgap/install.mjs                           Zero-dependency CLI installer
+  slopgap/other_harnesses/SLOPGAP_INSTALL_HELP_VSCODE_MAC.md    VS Code (macOS) Claude Code guide
+  slopgap/other_harnesses/SLOPGAP_INSTALL_HELP_CODEX.md         OpenAI Codex install guide
+  slopgap/other_harnesses/SLOPGAP_INSTALL_HELP_ANTIGRAVITY.md   Antigravity (AGY) install guide
+  slopgap/other_harnesses/SLOPGAP_INSTALL_HELP_PASEO.md         Paseo daemon host install guide
+  slopgap/other_harnesses/SLOPGAP_INSTALL_HELP_T3_CODE.md       T3 Code (Claude/Codex) install guide
+  slopgap/skill/                                The complete auditable /slopgap skill
+
+Skill by Optik Media and Design | https://optik.media | jack@optik.media
