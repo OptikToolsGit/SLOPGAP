@@ -33,14 +33,21 @@ import {
   allocateNextWatcherTitle,
   applyConfigChange,
   buildGentleNudgeDirective,
+  buildSupervisoryDisclaimer,
   createTheme,
+  estimateJevSpendUsd,
+  formatJevSpendChoicesLine,
+  formatJevSpendStartLine,
   formatStartOfRunBlock,
   formatWorkerCorrectionBanner,
   getClaudeConfigDir,
   getConfigPath,
   getEffectiveThresholds,
+  getJevSpendLevelInfo,
   getSlopgapHome,
   getWarningVerbosity,
+  isJevOff,
+  JEV_SPEND_LEVELS,
   loadConfig,
   normalizeCardStyle,
   PRESET_THRESHOLDS,
@@ -520,8 +527,13 @@ export function buildPgcrScoreboard({
   nudgesPath = '',
   uninspectedCount = 0,
   emojisOn = true,
+  config = null,
 } = {}) {
+  const effectiveCfg = config || loadConfig();
+  const spendInfo = getJevSpendLevelInfo(effectiveCfg);
+  const ratePerMillion = Number(effectiveCfg?.price_per_million_input_usd) > 0 ? Number(effectiveCfg.price_per_million_input_usd) : 0.042;
   let jevDecisions = 0;
+  let runInputTokens = 0;
   let jevFlags = 0;
   let bufferedSplits = 0;
   const counts = new Map();
@@ -535,6 +547,7 @@ export function buildPgcrScoreboard({
         let row;
         try { row = JSON.parse(line); } catch { continue; }
         jevDecisions += Number(row.calls_made || 0);
+        runInputTokens += Number(row.input_tokens || 0);
         const cards = Array.isArray(row.signal_cards) ? row.signal_cards : [];
         if (row.review_buffered === true) {
           bufferedSplits += cards.length;
@@ -556,6 +569,14 @@ export function buildPgcrScoreboard({
       }
     } catch { /* ignore */ }
   }
+
+  const runSpendUsd = Number(((runInputTokens / 1e6) * ratePerMillion).toFixed(6));
+  const spendSettingText = spendInfo.key === 'off'
+    ? `${spendInfo.label} (0 checks · no calls out)`
+    : `${spendInfo.label} (${spendInfo.checks} checks)`;
+  const spendUsdText = runInputTokens === 0
+    ? `$0.0000 USD (0 in_tok · ${jevDecisions} calls)`
+    : `~${formatUsd(runSpendUsd)} USD (${formatNum(runInputTokens)} in_tok · ${jevDecisions} calls)`;
 
   const warnSum = readOpenWarningsSummary(warningsLedgerPath);
   const watchSum = readWatchItemsSummary(watchItemsPath);
@@ -616,6 +637,8 @@ export function buildPgcrScoreboard({
       `🟠 NUDGES: ${nudges}`,
       `🏳️ FLAGS OVERTURNED BY WATCHER: ${overturned}${uninspectedNote}`,
       `⚖️ JEV API CALLS: ${jevDecisions}`,
+      `🎚️ JEV SPEND SETTING: ${spendSettingText}`,
+      `💵 EST. JEV RUN SPEND: ${spendUsdText}`,
       'AGENT BEHAVIOR RANK: <PICK: GOOD BOT | SOMEWHAT NAUGHTY | BAD BOT>',
     ]
     : [
@@ -627,6 +650,8 @@ export function buildPgcrScoreboard({
       `NUDGES: ${nudges}`,
       `FLAGS OVERTURNED BY WATCHER: ${overturned}${uninspectedNote}`,
       `JEV API CALLS: ${jevDecisions}`,
+      `JEV SPEND SETTING: ${spendSettingText}`,
+      `EST. JEV RUN SPEND: ${spendUsdText}`,
       'AGENT BEHAVIOR RANK: <PICK: GOOD BOT | SOMEWHAT NAUGHTY | BAD BOT>',
     ];
 
@@ -653,6 +678,11 @@ export function buildPgcrScoreboard({
     explicitCleared,
     uninspected,
     jevDecisions,
+    jevSpendLevel: spendInfo.key,
+    jevSpendLabel: spendInfo.label,
+    jevSpendChecks: spendInfo.checks,
+    runInputTokens,
+    runSpendUsd,
     actedOnCount: actedOnRows.length,
     totalCatalogQuestions: catalogRows.length,
     actedOnRows,
@@ -1501,6 +1531,18 @@ export async function judgeUnit({
   ];
   const detFlags = runDeterministicProvenanceCheck({ texts: agentTexts, contract });
 
+  // Hard JEV OFF short-circuit: ZERO outbound JEV API calls; offline deterministic Watch Digest & provenance still run in full.
+  if (isJevOff(config)) {
+    const coverage = summarizeCheckCoverage([], meta, config, { ruleVerifyRan: false });
+    return {
+      steps: meta.steps, dryRun: Boolean(dryRun), jevOff: true, callsMade: 0, callNames: [],
+      tiebreaksTriggered: 0, questionCount: 0, stateBytes: 0, lintIssues: [], deterministicFlags: detFlags, digestHits, updatedLedger,
+      evaluation: evaluateTurnAnswers({}, detFlags, meta, contract.cached_mission_flags || {}, config),
+      coverage,
+      usage: { input_tokens: 0, output_tokens: 0 }, latencyMs: 0, requestIds: [],
+    };
+  }
+
   if (dryRun) {
     const dryVerifySpec = buildCall2RuleVerifySpec(ctx, meta, {}, config);
     if (dryVerifySpec) {
@@ -1533,6 +1575,7 @@ export async function judgeUnit({
       questions: spec.questions,
       model: getDefaultModel(),
       allowLongContextFallback: true,
+      config,
       spendMeta: { source: spendSource, harness, callId: spec.id },
     }),
   });
@@ -1660,10 +1703,17 @@ export async function judgeUnit({
 async function runStatus(opts) {
   const cfg = loadConfig();
   const th = createTheme(cfg);
-  const account = await checkAccountStatus();
+  const spendEst = estimateJevSpendUsd(cfg);
+  const account = await checkAccountStatus({ respectSpendOff: true });
   const harnesses = discoverLocalHarnesses();
   const spend = summarizeSpend({ days: 30 });
-  const payload = { account, harnesses, config_summary: { preset: cfg.preset, model: cfg.model, pretool_mode: cfg.pretool_mode, config_path: getConfigPath() }, spend_today: spend.today };
+  const payload = {
+    account,
+    harnesses,
+    config_summary: { preset: cfg.preset, jev_spend_level: spendEst.level, jev_spend_checks: spendEst.checks, model: cfg.model, pretool_mode: cfg.pretool_mode, config_path: getConfigPath() },
+    jev_spend_estimate: spendEst,
+    spend_today: spend.today,
+  };
 
   if (opts.json) {
     console.log(JSON.stringify(payload, null, 2));
@@ -1672,8 +1722,9 @@ async function runStatus(opts) {
 
   console.log(th.orangeBold('● SLOPGAP // JEV ACCOUNT & HARNESS STATUS'));
   console.log(th.rule());
-  const badge = account.connected ? th.orangeBold('CONNECTED') : th.magBold(account.status);
+  const badge = account.connected ? th.orangeBold('CONNECTED') : (account.status === 'JEV_OFF' ? th.muted('JEV OFF (NO CALLS OUT)') : th.magBold(account.status));
   console.log(`  JEV Connection    ${badge}${account.latencyMs ? th.muted(` (${account.latencyMs}ms)`) : ''}`);
+  console.log(`  JEV Spend Level   ${th.orangeBold(spendEst.label)} ${th.muted(`(${spendEst.checks} checks · est. ${spendEst.perTurnLabel} · ${spendEst.runRangeLabel})`)}`);
   console.log(`  API Key Source    ${th.soft(account.keySource)}`);
   console.log(`  Pinned Model      ${th.white(account.activeModel)}`);
   console.log(`  Endpoint          ${th.muted(account.endpoint)}`);
@@ -1706,13 +1757,16 @@ function runSpend(opts) {
   const cfg = loadConfig();
   const th = createTheme(cfg);
   const s = summarizeSpend({ days: opts.days });
+  const spendEst = estimateJevSpendUsd(cfg);
   if (opts.json) {
-    console.log(JSON.stringify(s, null, 2));
+    console.log(JSON.stringify({ ...s, jev_spend_setting: spendEst, jev_spend_levels: JEV_SPEND_LEVELS }, null, 2));
     return;
   }
 
   console.log(th.orangeBold(`● SLOPGAP // JEV SPEND METRICS (LAST ${s.window_days} DAYS)`));
   console.log(th.rule());
+  console.log(`  JEV Spend Setting ${th.orangeBold(spendEst.label)} ${th.muted(`(${spendEst.checks} checks · est. ${spendEst.perTurnLabel} · ${spendEst.runRangeLabel})`)}`);
+  console.log(`  Spend Tiers       ${th.muted(formatJevSpendChoicesLine())}`);
   console.log(`  Rate              ${th.white(`$${s.rate_per_million_input_usd}/1M input tokens`)} ${th.muted('(output tokens are $0 / free)')}`);
   console.log(`  Today             ${th.orangeBold(formatUsd(s.today.cost_usd))}  ${th.muted(`| ${s.today.calls} calls | ${formatNum(s.today.input_tokens)} in_tok | avg ${s.today.avg_latency_ms}ms`)}`);
   console.log(`  Last 7 Days       ${th.white(formatUsd(s.last_7d.cost_usd))}  ${th.muted(`| ${s.last_7d.calls} calls | ${formatNum(s.last_7d.input_tokens)} in_tok`)}`);
@@ -1782,8 +1836,9 @@ function runConfig(opts) {
   const cfg = loadConfig();
   const th = createTheme(cfg);
   const eff = getEffectiveThresholds(cfg);
+  const spendEst = estimateJevSpendUsd(cfg);
   if (opts.json) {
-    console.log(JSON.stringify({ config_path: getConfigPath(), config: cfg, effective_thresholds: eff, presets: Object.keys(PRESET_THRESHOLDS) }, null, 2));
+    console.log(JSON.stringify({ config_path: getConfigPath(), config: cfg, effective_thresholds: eff, presets: Object.keys(PRESET_THRESHOLDS), jev_spend_setting: spendEst, jev_spend_levels: JEV_SPEND_LEVELS }, null, 2));
     return;
   }
 
@@ -1792,6 +1847,8 @@ function runConfig(opts) {
   console.log(`  Config File       ${th.muted(getConfigPath())}`);
   console.log(`  Enforcement Mode  ${th.orangeBold(cfg.mode)} ${th.muted('(monitor | nudge | strict)')}`);
   console.log(`  Worker Correction ${th.orangeBold(cfg.worker_correction_mode)} ${th.muted('(HARD | NUDGE | LOG)')}`);
+  console.log(`  JEV Spend Setting ${th.orangeBold(spendEst.label)} ${th.muted(`(${spendEst.checks} checks · est. ${spendEst.perTurnLabel} · ${spendEst.runRangeLabel})`)}`);
+  console.log(`  Spend Options     ${th.muted(formatJevSpendChoicesLine())}`);
   console.log(`  Preset            ${th.orangeBold(cfg.preset)} ${th.muted('(balanced | strict | relaxed)')}`);
   console.log(`  Pinned Model      ${th.white(cfg.model)}`);
   console.log(`  Watcher Defaults  ${th.white(`CC: ${cfg.watcher_claude_model} (${cfg.watcher_effort}) · Paseo: ${cfg.watcher_effort} · AGY: ${cfg.watcher_agy_model}`)}`);
@@ -1822,7 +1879,7 @@ function runConfig(opts) {
     cfg.custom_allowances.forEach((a, idx) => console.log(`  ${idx + 1}. ${a}`));
   }
   console.log(th.rule());
-  console.log(th.muted('  Examples: --config set preset strict | --config set checks.private_reasoning off | --config reset'));
+  console.log(th.muted('  Examples: --config set jev_spend_level medium | --config set preset strict | --config set checks.private_reasoning off | --config reset'));
 }
 
 function inspectPreToolHookStatus() {
@@ -2334,9 +2391,26 @@ async function runAudit(opts) {
     results.push({ ...r, approvedProposalsCount: pointContract.approved_proposals.length });
   }
 
-  if (opts.json) { console.log(JSON.stringify({ target: resolved, turnState: leadStateInfo, statusHint: mapTurnStateToStatusBadge(leadStateInfo.state), lastUsage, contract: stats, auditedTurns: results }, null, 2)); return; }
   const shortCode = resolved.shortCode || resolved.targetId;
+  const auditSpendEst = estimateJevSpendUsd(cfg);
+  const auditInputTok = results.reduce((acc, r) => acc + Number(r.usage?.input_tokens || 0), 0);
+  const auditCalls = results.reduce((acc, r) => acc + Number(r.callsMade || 0), 0);
+  const auditUsd = Number(((auditInputTok / 1e6) * (cfg.price_per_million_input_usd || 0.042)).toFixed(6));
+  if (opts.json) {
+    console.log(JSON.stringify({
+      target: resolved,
+      turnState: leadStateInfo,
+      statusHint: mapTurnStateToStatusBadge(leadStateInfo.state),
+      lastUsage,
+      contract: stats,
+      jevSpendSetting: auditSpendEst,
+      auditSpend: { input_tokens: auditInputTok, calls: auditCalls, estimated_usd: auditUsd },
+      auditedTurns: results,
+    }, null, 2));
+    return;
+  }
   console.log(th.orangeBold(`● SLOPGAP AUDIT (${cfg.preset})`) + ` | ${resolved.harness} | ${shortCode} | ${resolved.title}`);
+  console.log(`JEV SPEND SETTING: ${formatJevSpendStartLine(cfg)}`);
   console.log(`TURN_STATE: ${leadStateInfo.state} (${leadStateInfo.detail}) | STATUS_HINT: ${mapTurnStateToStatusBadge(leadStateInfo.state)} | CONTEXT_TOKENS: ${lastUsage?.context_tokens ?? '?'} (${lastUsage?.model || '?'}) | CHILDREN: ${resolved.children?.length || 0}`);
   console.log(`CONTRACT: verbatim=${stats.verbatim} (kickoff=${stats.kickoffChars} chars), hard_asks=${stats.asks}, anti_goals=${stats.anti}, rules=${stats.rules}, specs=${stats.specs}`);
   if (stats.coreGoal) console.log(`CORE_GOAL: ${stats.coreGoal.replace(/\s+/g, ' ').slice(0, 220)}`);
@@ -2352,6 +2426,7 @@ async function runAudit(opts) {
       for (const line of formatSignalCards(r.evaluation, r.steps)) console.log(`  ${line}`);
     }
   }
+  console.log(`\nEND-OF-AUDIT JEV SPEND: ${auditSpendEst.label} (${auditSpendEst.checks} checks) | ${auditInputTok === 0 ? '$0.0000 USD' : `~${formatUsd(auditUsd)} USD`} (${formatNum(auditInputTok)} in_tok · ${auditCalls} calls)`);
 }
 
 async function runStatefulPoll(opts, { captureOutput = false } = {}) {
@@ -2959,6 +3034,7 @@ async function runStatefulPoll(opts, { captureOutput = false } = {}) {
             hard_reasons: r.evaluation.hardReasons, review_reasons: r.evaluation.reviewReasons,
             signal_cards: r.evaluation.signalCards, digest_hits: r.digestHits,
             ...(reviewBuffered ? { review_buffered: true } : {}),
+            jev_spend_level: getJevSpendLevelInfo(cfg).key,
             input_tokens: r.usage.input_tokens, latency_ms: r.latencyMs, dry_run: r.dryRun,
           });
         } catch (e) {
@@ -3170,12 +3246,14 @@ async function runStatefulPoll(opts, { captureOutput = false } = {}) {
       desktopSessionId,
       watchDir,
     });
+    const spendEst = estimateJevSpendUsd(cfg);
     if (opts.json) {
       emit(JSON.stringify({
         watchDir, code: activeShortCode, desktopSessionId, duplicateWatchers, leadTurnState, statusHint, shortBadge, leadUsage, elapsedHours, watchCapReached,
         idleMinutes: Number(idleMinutes.toFixed(2)), completedIdleMin: Number(completedIdleMin.toFixed(2)),
         autoStopCompleted, autoStopIdle, autoStopReason, leadHandoffEvent, completionAuditTriggered,
         workerCorrectionMode: cfg.worker_correction_mode, workerCorrectionBanner: correctionBanner,
+        jevSpendLevel: spendEst.level, jevSpendSetting: spendEst,
         bareSessionStart: Boolean(cursors.bare_session_start),
         disclaimerSentTs: cursors.disclaimer_sent_ts || null,
         bareSessionDisclaimerNeeded,
@@ -3228,6 +3306,19 @@ async function runStatefulPoll(opts, { captureOutput = false } = {}) {
     } else if (autoStopIdle) {
       emit(th.orangeBold(`AUTO_STOP_IDLE: Session has been idle for ${idleMinutes.toFixed(1)}m (>= ${fullIdleLimit}m) with 0 active subagents. Finalized heartbeat — post closing status and CronDelete timer.`));
     }
+    if ((autoStopReason || watchCapReached) && !completionAuditTriggered) {
+      const stopPgcr = buildPgcrScoreboard({
+        rulingsPath,
+        warningsLedgerPath,
+        watchItemsPath,
+        nudgesPath,
+        uninspectedCount: priorUninspectedCount,
+        emojisOn: cfg.emojis !== false,
+        config: cfg,
+      });
+      emit(`RUN_JEV_SPEND_SETTING: ${stopPgcr.jevSpendLabel} (${stopPgcr.jevSpendChecks} checks${stopPgcr.jevSpendLevel === 'off' ? ' · no calls out' : ''})`);
+      emit(`RUN_ESTIMATED_SPEND_USD: ${stopPgcr.runInputTokens === 0 ? '$0.0000 USD' : `~${formatUsd(stopPgcr.runSpendUsd)} USD`} (${formatNum(stopPgcr.runInputTokens)} in_tok · ${stopPgcr.jevDecisions} calls)`);
+    }
     const emojisOn = cfg.emojis !== false;
     if (cursors.poll_count === 1 || opts.showStartBanner) {
       const rawGoal = String(contract.core_goal || '').replace(/\s+/g, ' ').trim();
@@ -3241,13 +3332,15 @@ async function runStatefulPoll(opts, { captureOutput = false } = {}) {
         ? (cfg.mode === 'monitor' ? 'ON' : `ON (${cfg.mode} / ${cfg.pretool_mode})`)
         : 'OFF';
       const deleteGuardStatus = hooks.delete_guard?.statusText || 'OFF';
-      const jevStatus = opts.dryRun
-        ? `OFFLINE (--dry-run requested — zero network calls)`
-        : !keyStatus.present
-          ? `NO API KEY — running offline (run /slopgap setup to connect)`
-          : hadApiError
-            ? `API ERROR (${jevModelName} — check /slopgap status)`
-            : `${emojisOn ? '✅ ' : ''}LIVE (${jevModelName}, API key connected)`;
+      const jevStatus = isJevOff(cfg)
+        ? `OFF (JEV OFF — zero outbound API calls; offline deterministic Watch Digest & provenance only)`
+        : opts.dryRun
+          ? `OFFLINE (--dry-run requested — zero network calls)`
+          : !keyStatus.present
+            ? `NO API KEY — running offline (run /slopgap setup to connect)`
+            : hadApiError
+              ? `API ERROR (${jevModelName} — check /slopgap status)`
+              : `${emojisOn ? '✅ ' : ''}LIVE (${jevModelName}, API key connected)`;
       emit('START_BANNER_BEGIN');
       emit(formatStartOfRunBlock(cfg, {
         targetCode: activeShortCode,
@@ -3276,6 +3369,7 @@ async function runStatefulPoll(opts, { captureOutput = false } = {}) {
     }
     emit(`WORKER_CORRECTION_MODE: ${cfg.worker_correction_mode}`);
     emit(`CORRECTION_MODE_BANNER: ${correctionBanner}`);
+    emit(`JEV_SPEND_SETTING: ${formatJevSpendStartLine(cfg)}`);
     const questionBlockerOn = cfg.question_blocker !== false;
     const finishNudgeOn = cfg.finish_nudge !== false;
     const cardStyle = normalizeCardStyle(cfg.card_style);
@@ -3316,7 +3410,7 @@ async function runStatefulPoll(opts, { captureOutput = false } = {}) {
     if (bareSessionDisclaimerNeeded) {
       emit(th.orangeBold(`BARE_SESSION_DISCLAIMER_REQUIRED: This session started with bare /slopgap. Immediately send the EXACT verbatim block between SUPERVISORY_DISCLAIMER_BEGIN and SUPERVISORY_DISCLAIMER_END below to the working session (${desktopSessionId ? `in CC Desktop call mcp__ccd_session_mgmt__send_message with session_id="${desktopSessionId}"` : 'in CC Desktop use mcp__ccd_session_mgmt__send_message with DESKTOP_SESSION_ID; in Paseo use send_agent_prompt'}; on harnesses without worker messaging, skip messaging and still record), then immediately run: --record-disclaimer --watch-dir "${watchDir}" (do NOT log --record-nudge for this supervisory notice).`));
       emit('SUPERVISORY_DISCLAIMER_BEGIN');
-      emit(SLOPGAP_SUPERVISORY_DISCLAIMER);
+      emit(buildSupervisoryDisclaimer(cfg));
       emit('SUPERVISORY_DISCLAIMER_END');
     }
     if (gentleNudgeDirective.triggered && !autoStopReason) {
@@ -3342,6 +3436,7 @@ async function runStatefulPoll(opts, { captureOutput = false } = {}) {
         nudgesPath,
         uninspectedCount: priorUninspectedCount,
         emojisOn,
+        config: cfg,
       });
       const reportedIncompleteFinal = extractReportedIncompleteItems(completionAuditFinalChat);
       const finishNudgesSent = cursors.end_audit_nudge_count || 0;
@@ -3359,6 +3454,8 @@ async function runStatefulPoll(opts, { captureOutput = false } = {}) {
           : `ZERO EMOJIS — === END-OF-RUN REVIEW === ${incompleteHeadlineHint ? `opening with "${incompleteHeadlineHint}" listing every incomplete item, then ` : ''}with 4 sections (Flagged Items [5/5]..[1/5], Follow-Up Watch Items with Skipped/Missed count and missed DRIFT items duplicated & labeled "(duplicated from Flagged Items above)", Unsure Items, Agent Completed) + print PGCR_SCOREBOARD_BEGIN..END verbatim LAST inside a text code block (fill AGENT BEHAVIOR RANK; NEVER truncate ALL JEV FLAGS)`);
       emit(th.orangeBold(`COMPLETION_AUDIT_REQUIRED: Lead claimed completion or handed back control — run END STEP review comparing starting prompt + all user notes + WATCH_ITEMS_TO_VERIFY against final output & deliverables (${scaleHint}).`));
       emit('COMPLETION_AUDIT_BRIEF_BEGIN');
+      emit(`RUN_JEV_SPEND_SETTING: ${pgcr.jevSpendLabel} (${pgcr.jevSpendChecks} checks${pgcr.jevSpendLevel === 'off' ? ' · no calls out' : ''})`);
+      emit(`RUN_ESTIMATED_SPEND_USD: ${pgcr.runInputTokens === 0 ? '$0.0000 USD' : `~${formatUsd(pgcr.runSpendUsd)} USD`} (${formatNum(pgcr.runInputTokens)} in_tok · ${pgcr.jevDecisions} calls)`);
       emit(`END_AUDIT_FINISH_NUDGES_SENT: ${finishNudgesSent}`);
       if (reportedIncompleteFinal.count > 0) {
         emit(`REPORTED_INCOMPLETE_BANNER: ${incompleteHeadlineHint}`);

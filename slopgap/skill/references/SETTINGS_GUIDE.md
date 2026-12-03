@@ -23,6 +23,28 @@ Example:
 node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --config set preset strict
 ```
 
+## 1B. JEV Spend Level Setting (`jev_spend_level`)
+
+Control how many JEV checks run per turn and your estimated USD spend. Lower tiers strip out the **least-triggered checks observed across 30 real watched runs** (1,001 rulings, 561 alert payloads, 6,043 calls) while keeping coupled truth-table pairs intact and keeping 100% of `$0` local deterministic Watch Digest & provenance checks active:
+
+| Spend Setting | Config Value | Active Checks | Est. USD / Turn (`$0.042/1M`) | Est. USD / 20–50 Turn Run | What Runs |
+|---|---|---:|---:|---:|---|
+| **`JEV OFF`** | `off` | **0** | `$0.0000` | `$0.00` | **Zero outbound JEV API calls.** Runs local deterministic Watch Digest, provenance checks, and Tandem Review only. |
+| **`VERY LOW`** | `very_low` | **27** | `~$0.0008` | `~$0.02–$0.04` | Top 27 highest-trigger core checks: private-reasoning rule/cap/goal/underscope (`14`), early-stop/question-blocker/leftovers (`9`), and raw-turn headline eyes (`4`). 2 calls max, no extra sliding windows. |
+| **`LOW`** | `low` | **53** | `~$0.0018` | `~$0.04–$0.09` | Everything in `VERY LOW` + 2-hop rule/cap/truncation/waive verification (`16`) + core scope/hard-ask proxy/spec-override/anti-goal (`10`). No extra sliding windows. |
+| **`MEDIUM`** | `medium` | **118** | `~$0.0025` | `~$0.05–$0.13` | Everything in `LOW` + standing-rule disobedience/user-claims/plan-rewrites (`14`), evidence/tests/doc-skim/over-testing/test-diffs (`19`), hard-ask coverage/script-swap/deferral/course-change (`7`), thinking scrutiny/hiding (`7`), core shortcuts (`3`), and core No-GO authority (`15`). Strips the 107 least-triggered checks. |
+| **`HIGH/DEFAULT`** *(default)* | `high` | **225** | `~$0.0032` | `~$0.06–$0.16` | Full 225-check coverage across Calls 1–9, 2-hop rule verify, and zero-trimming sliding windows (default). |
+
+The active `JEV SPEND SETTING` and estimated USD spend display automatically at both the **start of every run** (Start Banner) and the **end of every run** (`PGCR` Scoreboard / `END-OF-RUN REVIEW`). Switch live in watcher chat with `SLOPGAP_SPEND OFF | VERY_LOW | LOW | MEDIUM | HIGH`, or via CLI:
+
+```bash
+node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --config set jev_spend_level off
+node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --config set jev_spend_level very_low
+node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --config set jev_spend_level low
+node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --config set jev_spend_level medium
+node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --config set jev_spend_level high
+```
+
 ## 2. Guardrail Domain Toggles (`checks.<domain>`)
 
 Turn any check family `on` or `off` independently (turning a domain off also skips its JEV call to save tokens):
@@ -54,6 +76,7 @@ node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --config set checks.private_reasoning 
 | `card_style` | `compact` | Watcher layout: `compact` (single-block HUD with severity pips & bottom question/pin bucket) or `verbose` (full multi-line cards). Switch live with `SLOPGAP_COMPACT` / `SLOPGAP_VERBOSE`. |
 | `question_blocker` | `true` | Auto-nudges unnecessary agent question dumps about already-authorized work in `NUDGE`/`HARD` mode. Toggle live with `SLOPGAP_QBLOCK ON/OFF`. |
 | `finish_nudge` | `true` | Nudges the worker to finish known-unfinished tasks or open follow-up checks before finalizing `END-OF-RUN REVIEW`. Toggle live with `SLOPGAP_FINISH OFF/ON`. |
+| `jev_spend_level` | `high` | 5-tier JEV spend & check-depth setting: `off` (`0` checks, no calls out), `very_low` (`27`), `low` (`53`), `medium` (`118`), `high` (`225`, default). Switch live with `SLOPGAP_SPEND OFF|VERY_LOW|LOW|MEDIUM|HIGH`. |
 | `wait_quiet_max_sec` | `300` | Quiet all-clear check-in cadence in seconds (`30-3600`, alias `quiet_minutes`). Adjust live with `SLOPGAP_QUIET <N>m`. |
 | `emojis` | `true` | Enables emoji cards and status badges in watcher replies. Toggle live with `SLOPGAP_EMOJIS OFF` / `SLOPGAP_EMOJIS ON` (persisted for future sessions). |
 | `model` | `jev-1.14.0` | Pinned TypeSafe model ID (keeps thresholds stable across releases). |

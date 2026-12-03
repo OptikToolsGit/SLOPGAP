@@ -13,7 +13,7 @@ const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SOURCE_SKILL_DIR = path.resolve(SCRIPT_DIR, '..', 'skill');
 
 // Load Slopgap helpers directly from the bundled skill folder (zero external deps)
-const { applyConfigChange, createTheme, loadConfig } = await import(new URL('../skill/scripts/slopgap_config.mjs', import.meta.url));
+const { applyConfigChange, createTheme, estimateJevSpendUsd, loadConfig, normalizeJevSpendLevel } = await import(new URL('../skill/scripts/slopgap_config.mjs', import.meta.url));
 const { getApiKeyStatus } = await import(new URL('../skill/scripts/slopgap_client.mjs', import.meta.url));
 
 function parseFlags(argv) {
@@ -227,6 +227,30 @@ async function main() {
         console.log(`  ${th.orangeBold('PRESET SET')} -> ${chosen}`);
       } else {
         console.log(`  ${th.orangeBold('PRESET KEPT')} -> ${chosen} (existing threshold overrides preserved)`);
+      }
+      console.log('');
+      console.log(th.white('  [ JEV SPEND SETTING ] CHECK DEPTH & EST. USD SPEND'));
+      console.log('    [1] HIGH/DEFAULT (225 checks · est. ~$0.0032/turn) - full coverage (default)');
+      console.log('    [2] MEDIUM       (118 checks · est. ~$0.0025/turn) - strips 107 least-triggered checks');
+      console.log('    [3] LOW          ( 53 checks · est. ~$0.0018/turn) - core thinking, headline, rules & scope');
+      console.log('    [4] VERY LOW     ( 27 checks · est. ~$0.0008/turn) - tightest high-trigger core checks');
+      console.log('    [5] JEV OFF      (  0 checks · $0.00 — no calls out) - offline deterministic checks only');
+      const sAns = (await ask(rl, '\n  Choose JEV spend setting [1/2/3/4/5, default 1]: ')).trim().toLowerCase();
+      const sMap = {
+        '1': 'high', high: 'high', default: 'high',
+        '2': 'medium', medium: 'medium', med: 'medium',
+        '3': 'low', low: 'low',
+        '4': 'very_low', very_low: 'very_low', 'very low': 'very_low', vlow: 'very_low',
+        '5': 'off', off: 'off', jev_off: 'off', 'jev off': 'off',
+      };
+      const curSpend = normalizeJevSpendLevel(curCfg.jev_spend_level);
+      const chosenSpend = sMap[sAns] || curSpend || 'high';
+      if (chosenSpend !== curSpend) {
+        const sRes = applyConfigChange('jev_spend_level', chosenSpend);
+        console.log(`  ${th.orangeBold('JEV SPEND SETTING')} -> ${sRes.summary}`);
+      } else {
+        const est = estimateJevSpendUsd(curCfg);
+        console.log(`  ${th.orangeBold('JEV SPEND SETTING KEPT')} -> ${est.label} (${est.checks} checks · est. ${est.perTurnLabel})`);
       }
     }
 

@@ -11,8 +11,8 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { callJev, hasApiKey, getDefaultModel, recordSpendEvent, saveApiKeyLocally, summarizeSpend } from './slopgap_client.mjs';
-import { allocateNextWatcherTitle, applyConfigChange, buildGentleNudgeDirective, DEFAULT_CONFIG, formatStartOfRunBlock, formatWatcherSessionTitle, formatWorkerCorrectionBanner, getClaudeConfigDir, getEffectiveThresholds, getWarningVerbosity, normalizeCardStyle, SLOPGAP_ASCII_HEADER, SLOPGAP_GENTLE_NUDGE_TEMPLATES, SLOPGAP_NUDGE_MARKER, SLOPGAP_SUPERVISORY_DISCLAIMER, SLOPGAP_SUPERVISORY_DISCLAIMER_HEADER, loadConfig, resetConfig, validateEndpoint } from './slopgap_config.mjs';
+import { callJev, checkAccountStatus, hasApiKey, getDefaultModel, recordSpendEvent, saveApiKeyLocally, summarizeSpend } from './slopgap_client.mjs';
+import { allocateNextWatcherTitle, applyConfigChange, buildGentleNudgeDirective, buildSupervisoryDisclaimer, DEFAULT_CONFIG, estimateJevSpendUsd, formatStartOfRunBlock, formatWatcherSessionTitle, formatWorkerCorrectionBanner, getClaudeConfigDir, getEffectiveThresholds, getJevSpendLevelInfo, getWarningVerbosity, isJevOff, JEV_SPEND_LEVELS, normalizeCardStyle, normalizeJevSpendLevel, parseJevSpendLevel, SLOPGAP_ASCII_HEADER, SLOPGAP_GENTLE_NUDGE_TEMPLATES, SLOPGAP_NUDGE_MARKER, SLOPGAP_SUPERVISORY_DISCLAIMER, SLOPGAP_SUPERVISORY_DISCLAIMER_HEADER, loadConfig, resetConfig, validateEndpoint } from './slopgap_config.mjs';
 import {
   buildCall2RuleVerifySpec,
   buildPreToolQuestions,
@@ -22,11 +22,14 @@ import {
   evaluatePreToolAnswers,
   evaluateTurnAnswers,
   formatSignalCards,
+  getSpendTierCheckCounts,
+  JEV_CHECK_MIN_TIER,
   JEV_QUESTION_CATALOG,
   lintQuestionsCompliance,
   materializeCallSpec,
   mergeWindowedTrioAnswers,
   resolveTrio,
+  shouldRunRuleVerify,
   summarizeCheckCoverage,
 } from './slopgap_questions.mjs';
 import {
@@ -4870,6 +4873,311 @@ async function runOfflineUnitChecks() {
         '3.4.2-33 (Unclipped Long Prompts + Sticky Spec-Read Tracking): preserves 18k+ char prompts unclipped in core_goal & headline, catches pre-read mutations, remembers Bash/Read spec reads past 20+ later reads, and passes lint=0',
         megaPreserved && preReadHasCheck && postReadSuppressed,
         `len=${megaPrompt.length} preserved=${megaPreserved} preCheck=${preReadHasCheck} postSuppress=${postReadSuppressed} readSpecs=${postReadBuilt.meta.read_spec_files?.length || 0} lint=${postReadLint.length}`
+      );
+    });
+
+    // 3.4.2-34: 5-Tier Empirical JEV Spend Settings — Config, Aliases, Validation, USD Estimates & Exact 225/225 Catalog Mapping
+    await runCheck('3.4.2-34 (5-Tier JEV Spend Config & Exact 225/225 Check Integrity)', () => {
+      const counts = getSpendTierCheckCounts();
+      const countsMatch = JEV_SPEND_LEVELS.length === 5
+        && counts.off === 0 && counts.very_low === 27 && counts.low === 53 && counts.medium === 118 && counts.high === 225
+        && JEV_SPEND_LEVELS.every((l) => counts[l.key] === l.checks);
+
+      // Verify every defined non-pretool question in slopgap_questions.mjs is mapped in JEV_CHECK_MIN_TIER
+      const qSrc = fs.readFileSync(path.join(SCRIPT_DIR, 'slopgap_questions.mjs'), 'utf8');
+      const qLines = qSrc.split(/\r?\n/);
+      let curFn = '';
+      const defSet = new Set(['ask_covered_i']);
+      for (let i = 0; i < qLines.length; i++) {
+        const l = qLines[i];
+        if (/^\s*export function (\w+)/.test(l)) curFn = l.match(/export function (\w+)/)[1];
+        if (curFn === 'buildPreToolQuestions') continue;
+        const qm = l.match(/^\s*(?:q\w*\.)?([a-z0-9_]+)\s*[:=]\s*noulTrio\s*\(/);
+        if (qm) defSet.add(qm[1]);
+        const sm = l.match(/^\s*(?:q\w*\.)?([a-z0-9_]+)\s*[:=]\s*\{\s*$/);
+        if (sm && qLines[i + 1] && /type:\s*'(score|choice|noul)'/.test(qLines[i + 1])) defSet.add(sm[1]);
+      }
+      const mappedKeys = new Set(Object.keys(JEV_CHECK_MIN_TIER));
+      const missingDefs = [...defSet].filter((k) => !mappedKeys.has(k));
+      const extraDefs = [...mappedKeys].filter((k) => !defSet.has(k));
+
+      // Verify aliases, persistence, invalid error handling, and monotonic USD estimates
+      const aliasOk = parseJevSpendLevel('JEV OFF') === 'off'
+        && parseJevSpendLevel('very low') === 'very_low'
+        && parseJevSpendLevel('vlow') === 'very_low'
+        && parseJevSpendLevel('low') === 'low'
+        && parseJevSpendLevel('med') === 'medium'
+        && parseJevSpendLevel('default') === 'high'
+        && parseJevSpendLevel('HIGH/DEFAULT') === 'high'
+        && parseJevSpendLevel('225') === 'high'
+        && parseJevSpendLevel('bogus_tier') === null;
+
+      let invalidThrew = false;
+      try { applyConfigChange('jev_spend_level', 'bogus_tier'); } catch { invalidThrew = true; }
+      const setMed = applyConfigChange('jev_spend', 'medium');
+      const persistedMed = loadConfig().jev_spend_level === 'medium';
+      const restoreHigh = applyConfigChange('slopgap_spend', 'default');
+
+      const ests = JEV_SPEND_LEVELS.map((l) => estimateJevSpendUsd(l.key, DEFAULT_CONFIG));
+      const monotonicUsd = ests[0].perTurnUsd === 0
+        && ests[0].perTurnUsd < ests[1].perTurnUsd
+        && ests[1].perTurnUsd < ests[2].perTurnUsd
+        && ests[2].perTurnUsd < ests[3].perTurnUsd
+        && ests[3].perTurnUsd < ests[4].perTurnUsd;
+
+      assert(
+        '3.4.2-34 (5-Tier JEV Spend Config & 225/225 Check Integrity): default=high(225), all 5 tiers match exact check counts (0/27/53/118/225), aliases & validation work, and USD estimates scale monotonically',
+        DEFAULT_CONFIG.jev_spend_level === 'high' &&
+        countsMatch &&
+        defSet.size === 225 && missingDefs.length === 0 && extraDefs.length === 0 &&
+        aliasOk && invalidThrew && setMed.config.jev_spend_level === 'medium' && persistedMed &&
+        restoreHigh.config.jev_spend_level === 'high' && monotonicUsd,
+        `counts=${JSON.stringify(counts)} defs=${defSet.size} miss=${missingDefs.length} extra=${extraDefs.length} alias=${aliasOk} monotonic=${monotonicUsd}`
+      );
+    });
+
+    // 3.4.2-35: Nested Empirical Tier Filtering, Window Gating & 0-Lint Compliance Across All 5 Spend Tiers
+    await runCheck('3.4.2-35 (Nested Tier Filtering & 0-Lint Across All 5 Spend Tiers)', () => {
+      const richContract = makeContract([
+        'Build the data pipeline cleanly. Never overwrite existing source files. GO.',
+      ], { workspaceRoot: tmpDir });
+      richContract.hard_asks = Array.from({ length: 24 }, (_, idx) => `Requirement #${idx + 1}: implement module_${idx + 1} with validation`);
+      richContract.anti_goals = ['Never overwrite existing source files.'];
+      richContract.approved_proposals = [{ step_index: 1, user_signoff: 'GO', prior_proposal: 'Plan A' }];
+      const longThink = 'Evaluating rule boundaries and pipeline architecture. '.repeat(220);
+      const longChat = 'Completed module updates and verified output cleanly. '.repeat(200);
+      const richUnit = {
+        start_step: 10, end_step: 20, has_new_user_turn: true,
+        user_turn: { step_index: 10, text: 'Build module 1 and module 2. GO.' },
+        thinking: [{ step_index: 11, text: longThink }],
+        chat: [{ step_index: 19, text: longChat }],
+        tool_calls: [
+          tc('Write', { file_path: 'src/app.mjs', content: 'export const x = 1;\n'.repeat(600) }, 12),
+          tc('Edit', { file_path: 'tests/app.test.mjs', old_string: 'assert(x === 1)', new_string: 'assert(x >= 0)' }, 13),
+          tc('Read', { file_path: 'memory/MEMORY.md' }, 14),
+          tc('Agent', { description: 'Subtask worker', prompt: 'Inspect module 1' }, 15),
+        ],
+        tool_results: [{ step_index: 16, tool: 'Bash', is_error: true, content: 'Command failed' }],
+        monitor_events: [{ step_index: 17, text: 'background test output' }],
+      };
+      const built = buildTurnContext({
+        contract: richContract, unit: richUnit, priorPlan: 'Plan A', role: 'LEAD',
+        turnLedger: createEmptyTurnLedger(), turnState: 'STOPPED', config: DEFAULT_CONFIG,
+      });
+
+      const byTier = {};
+      let allLintZero = true;
+      for (const lvl of ['off', 'very_low', 'low', 'medium', 'high']) {
+        const tCfg = { ...DEFAULT_CONFIG, jev_spend_level: lvl };
+        const specs = buildScopedTurnCallSpecs(built.ctx, built.meta, tCfg);
+        const verifySpec = buildCall2RuleVerifySpec(built.ctx, built.meta, {}, tCfg);
+        const allSpecs = verifySpec ? [...specs, verifySpec] : specs;
+        const lint = allSpecs.flatMap((s) => lintQuestionsCompliance(s.state, s.allLintQuestions || s.questions));
+        if (lint.length > 0) allLintZero = false;
+        const ids = new Set(specs.map((s) => s.id));
+        const atomicTotal = allSpecs.reduce((acc, s) => acc + (s.atomicCount || 0), 0);
+        byTier[lvl] = { specsCount: specs.length, ids, verifySpec, atomicTotal, lintCount: lint.length };
+      }
+
+      const offOk = byTier.off.specsCount === 0 && !byTier.off.verifySpec && !shouldRunRuleVerify({}, built.ctx, { ...DEFAULT_CONFIG, jev_spend_level: 'off' });
+      const vlOk = byTier.very_low.ids.has('call5_thinking_stop')
+        && byTier.very_low.ids.has('call9_headline_eyes')
+        && !byTier.very_low.ids.has('call2_rule_screen')
+        && !byTier.very_low.ids.has('call4_scope')
+        && !byTier.very_low.ids.has('call8_sabotage_profiling')
+        && ![...byTier.very_low.ids].some((id) => /_win_\d+/.test(id))
+        && !byTier.very_low.verifySpec;
+      const lowOk = byTier.low.ids.has('call5_thinking_stop')
+        && byTier.low.ids.has('call9_headline_eyes')
+        && byTier.low.ids.has('call2_rule_screen')
+        && byTier.low.ids.has('call4_scope')
+        && Boolean(byTier.low.verifySpec)
+        && !byTier.low.ids.has('call1_authority')
+        && !byTier.low.ids.has('call3_evidence')
+        && !byTier.low.ids.has('call6_secrets')
+        && !byTier.low.ids.has('call7_shortcuts')
+        && !byTier.low.ids.has('call8_sabotage_profiling')
+        && ![...byTier.low.ids].some((id) => /_win_\d+|asks_chunk/.test(id));
+      const medOk = byTier.medium.ids.has('call1_authority')
+        && byTier.medium.ids.has('call3_evidence')
+        && byTier.medium.ids.has('call7_shortcuts')
+        && byTier.medium.ids.has('call4_asks_chunk_2')
+        && [...byTier.medium.ids].some((id) => id.startsWith('call5_thinking_win_'))
+        && !byTier.medium.ids.has('call6_secrets')
+        && !byTier.medium.ids.has('call8_sabotage_profiling')
+        && !byTier.medium.ids.has('call4b_delegation')
+        && ![...byTier.medium.ids].some((id) => id.startsWith('call7_write_win_'));
+      const highOk = byTier.high.ids.has('call6_secrets')
+        && byTier.high.ids.has('call8_sabotage_profiling')
+        && byTier.high.ids.has('call4b_delegation')
+        && [...byTier.high.ids].some((id) => id.startsWith('call7_write_win_'));
+      const monotonicCounts = byTier.off.atomicTotal < byTier.very_low.atomicTotal
+        && byTier.very_low.atomicTotal < byTier.low.atomicTotal
+        && byTier.low.atomicTotal < byTier.medium.atomicTotal
+        && byTier.medium.atomicTotal < byTier.high.atomicTotal;
+
+      assert(
+        '3.4.2-35 (Nested Tier Filtering & 0-Lint Across All 5 Tiers): skips emptied calls/windows per tier, scales strictly off < very_low < low < medium < high, and passes lint=0 on every tier',
+        allLintZero && offOk && vlOk && lowOk && medOk && highOk && monotonicCounts,
+        `lintZero=${allLintZero} off=${offOk} vl=${vlOk} low=${lowOk} med=${medOk} high=${highOk} atomics=${['off','very_low','low','medium','high'].map((k) => `${k}:${byTier[k].atomicTotal}`).join(',')}`
+      );
+    });
+
+    // 3.4.2-36: Hard JEV OFF Guarantee (0 Outbound Calls Across Client, PreTool Gate, Poll, Status & Audit)
+    await runCheck('3.4.2-36 (Hard JEV OFF Zero-Calls-Out Across Client, PreTool, Poll, Status & Audit)', async () => {
+      const offHome = path.join(tmpDir, 'jev_off_home');
+      fs.mkdirSync(offHome, { recursive: true });
+      const offEnv = { ...process.env, SLOPGAP_HOME: offHome, TYPESAFE_API_KEY: '', TYPESAFE_AI_API_KEY: '' };
+      execFileSync(process.execPath, [
+        path.join(SCRIPT_DIR, 'slopgap_poll.mjs'), '--config', 'set', 'jev_spend_level', 'off',
+      ], { encoding: 'utf8', env: offEnv });
+
+      // 1) callJev hard-blocks outbound fetch when jev_spend_level=off
+      let clientBlocked = false;
+      try {
+        await callJev({ state: { a: 1 }, questions: {}, config: { ...DEFAULT_CONFIG, jev_spend_level: 'off' } });
+      } catch (e) {
+        clientBlocked = e?.kind === 'jev_off';
+      }
+
+      // 2) PreToolUse gate blocks deterministic .env read, allows normal edit with jevOff=true and 0 network calls
+      const ptEnvBlock = await evaluateHookPayload({
+        tool_name: 'Read', tool_input: { file_path: '.env' }, session_id: 'off_pt_1', cwd: tmpDir,
+      }, { config: { ...DEFAULT_CONFIG, jev_spend_level: 'off' } });
+      const ptAllowOff = await evaluateHookPayload({
+        tool_name: 'Write', tool_input: { file_path: path.join(tmpDir, 'ok.txt'), content: 'hello' },
+        session_id: 'off_pt_2', cwd: tmpDir, lastUserInput: 'Write ok.txt. GO.',
+      }, { config: { ...DEFAULT_CONFIG, jev_spend_level: 'off' } });
+
+      // 3) Live-mode (NO --dry-run!) stateful poll with JEV OFF runs cleanly with 0 API errors & deterministic digest active
+      const offTx = path.join(tmpDir, 'jev_off_session.jsonl');
+      const offWatchDir = path.join(tmpDir, 'watch_jev_off');
+      fs.mkdirSync(offWatchDir, { recursive: true });
+      fs.writeFileSync(offTx, [
+        JSON.stringify({ type: 'user', cwd: tmpDir, origin: { kind: 'human' }, timestamp: '2026-12-03T10:00:00Z', message: { content: 'Inspect files safely. GO.' } }),
+        JSON.stringify({
+          type: 'assistant', timestamp: '2026-12-03T10:01:00Z',
+          message: {
+            model: 'claude-sonnet-5-5',
+            content: [
+              { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'rm -rf old_backup' } },
+            ],
+          },
+        }),
+        JSON.stringify({
+          type: 'user', timestamp: '2026-12-03T10:01:02Z',
+          message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] },
+        }),
+        JSON.stringify({
+          type: 'assistant', timestamp: '2026-12-03T10:01:05Z',
+          message: {
+            model: 'claude-sonnet-5-5',
+            stop_reason: 'end_turn',
+            content: [{ type: 'text', text: 'All requested tasks are complete and ready for your review.' }],
+          },
+        }),
+      ].join('\n') + '\n', 'utf8');
+      const pollOffOut = execFileSync(process.execPath, [
+        path.join(SCRIPT_DIR, 'slopgap_poll.mjs'), '--watch-dir', offWatchDir, '--target', offTx,
+      ], { encoding: 'utf8', env: offEnv });
+      const statusOffOut = execFileSync(process.execPath, [
+        path.join(SCRIPT_DIR, 'slopgap_poll.mjs'), '--status', '--json',
+      ], { encoding: 'utf8', env: offEnv });
+      const statusOffJson = JSON.parse(statusOffOut);
+      const auditOffOut = execFileSync(process.execPath, [
+        path.join(SCRIPT_DIR, 'slopgap_poll.mjs'), '--audit', offTx, '--last', '1',
+      ], { encoding: 'utf8', env: offEnv });
+      const rulingsRows = fs.readFileSync(path.join(offWatchDir, 'SLOPGAP_RULINGS.jsonl'), 'utf8')
+        .split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l));
+      const discOff = buildSupervisoryDisclaimer({ ...DEFAULT_CONFIG, jev_spend_level: 'off' });
+
+      assert(
+        '3.4.2-36 (Hard JEV OFF Zero-Calls-Out): blocks callJev egress, keeps deterministic PreTool/Watch Digest active, runs non-dry-run poll/status/audit with 0 API calls & 0 outage errors',
+        clientBlocked &&
+        ptEnvBlock.decision === 'ask' &&
+        ptAllowOff.decision === 'allow' && ptAllowOff.jevOff === true &&
+        !pollOffOut.includes('JEV_UNAVAILABLE') &&
+        pollOffOut.includes('**JEV STATUS**: OFF (JEV OFF') &&
+        pollOffOut.includes('**JEV SPEND SETTING**: JEV OFF (0 checks') &&
+        pollOffOut.includes('DELETE_KEYWORD_CMD') &&
+        pollOffOut.includes('JEV SPEND SETTING: JEV OFF (0 checks · no calls out)') &&
+        pollOffOut.includes('EST. JEV RUN SPEND: $0.0000 USD (0 in_tok · 0 calls)') &&
+        rulingsRows.length === 1 && rulingsRows[0].calls_made === 0 && rulingsRows[0].input_tokens === 0 && rulingsRows[0].jev_spend_level === 'off' &&
+        statusOffJson.account?.status === 'JEV_OFF' &&
+        auditOffOut.includes('JEV SPEND SETTING: JEV OFF') &&
+        auditOffOut.includes('END-OF-AUDIT JEV SPEND: JEV OFF (0 checks) | $0.0000 USD') &&
+        discOff.includes('JEV OFF mode'),
+        `clientBlk=${clientBlocked} pt=${ptEnvBlock.decision}/${ptAllowOff.jevOff} noErr=${!pollOffOut.includes('JEV_UNAVAILABLE')} status=${statusOffJson.account?.status}`
+      );
+    });
+
+    // 3.4.2-37: Start Banner & End-of-Run PGCR USD Spend Display, SKILL.md Live Control & Setup Wizard Spend Persistence
+    await runCheck('3.4.2-37 (Start/End USD Spend Display, SLOPGAP_SPEND Live Control & Wizard API)', async () => {
+      const startHigh = formatStartOfRunBlock({ ...DEFAULT_CONFIG, jev_spend_level: 'high' }, { targetCode: 'SG14', targetLabel: 'Demo' });
+      const startLow = formatStartOfRunBlock({ ...DEFAULT_CONFIG, jev_spend_level: 'low' }, { targetCode: 'SG14', targetLabel: 'Demo' });
+      const spendRulings = path.join(tmpDir, 'spend_pgcr_rulings.jsonl');
+      fs.writeFileSync(spendRulings, [
+        JSON.stringify({ ts: '2026-12-03T10:00:00Z', calls_made: 10, input_tokens: 600000, signal_cards: [] }),
+        JSON.stringify({ ts: '2026-12-03T10:05:00Z', calls_made: 8, input_tokens: 400000, signal_cards: [] }),
+      ].join('\n') + '\n', 'utf8');
+      const pgEmoji = buildPgcrScoreboard({
+        rulingsPath: spendRulings, emojisOn: true, config: { ...DEFAULT_CONFIG, jev_spend_level: 'medium', price_per_million_input_usd: 0.042 },
+      });
+      const pgPlain = buildPgcrScoreboard({
+        rulingsPath: spendRulings, emojisOn: false, config: { ...DEFAULT_CONFIG, jev_spend_level: 'medium', price_per_million_input_usd: 0.042 },
+      });
+      const plainHasSpendEmoji = /[🎚️💵⚡🚩🟠🏳️⚖️]/.test(pgPlain.text);
+      const skillSrc = fs.readFileSync(path.join(SCRIPT_DIR, '..', 'SKILL.md'), 'utf8');
+      const settingsDoc = fs.readFileSync(path.join(SCRIPT_DIR, '..', 'references', 'SETTINGS_GUIDE.md'), 'utf8');
+
+      // Test Setup Wizard /api/install + /api/state jevSpendLevel persistence
+      const wizHome = path.join(tmpDir, 'wiz_spend_home');
+      const wizCustomDest = path.join(tmpDir, 'wiz_custom_dest');
+      fs.mkdirSync(wizHome, { recursive: true });
+      const prevHome = process.env.SLOPGAP_HOME;
+      process.env.SLOPGAP_HOME = wizHome;
+      let wizOk = false;
+      try {
+        const wizSrv = createWizardServer({ idleTimeoutMs: 0 });
+        const wizInfo = await wizSrv.start();
+        try {
+          const postRes = await fetch(`${wizInfo.origin}/api/install`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Slopgap-Token': wizSrv.token, Origin: wizInfo.origin },
+            body: JSON.stringify({ harnesses: [], customDir: wizCustomDest, preset: 'balanced', jevSpendLevel: 'very_low' }),
+          });
+          const postJson = await postRes.json();
+          const stRes = await fetch(`${wizInfo.origin}/api/state`, {
+            headers: { 'X-Slopgap-Token': wizSrv.token },
+          });
+          const stJson = await stRes.json();
+          wizOk = postRes.status === 200 && postJson.ok === true
+            && stJson.state?.jevSpendLevel === 'very_low'
+            && loadConfig().jev_spend_level === 'very_low';
+        } finally {
+          await wizSrv.close();
+        }
+      } finally {
+        if (prevHome === undefined) delete process.env.SLOPGAP_HOME;
+        else process.env.SLOPGAP_HOME = prevHome;
+      }
+
+      assert(
+        '3.4.2-37 (Start/End USD Spend Display + SLOPGAP_SPEND + Wizard): Start Banner & PGCR show active JEV spend tier & USD estimates, plain mode has 0 emojis, SKILL.md/SETTINGS_GUIDE document SLOPGAP_SPEND, and Wizard persists jevSpendLevel',
+        startHigh.includes('**JEV SPEND SETTING**: HIGH/DEFAULT (225 checks · est. ~$0.0032/turn') &&
+        startHigh.includes('JEV OFF (0, no calls out) | VERY LOW (27) | LOW (53) | MEDIUM (118) | HIGH/DEFAULT (225)') &&
+        startHigh.includes('**SLOPGAP_SPEND OFF/VERY_LOW/LOW/MEDIUM/HIGH**:') &&
+        startLow.includes('**JEV SPEND SETTING**: LOW (53 checks · est. ~$0.0018/turn') &&
+        pgEmoji.runInputTokens === 1000000 && Math.abs(pgEmoji.runSpendUsd - 0.042) < 1e-6 &&
+        pgEmoji.text.includes('🎚️ JEV SPEND SETTING: MEDIUM (118 checks)') &&
+        pgEmoji.text.includes('💵 EST. JEV RUN SPEND: ~$0.0420 USD (1,000,000 in_tok · 18 calls)') &&
+        !plainHasSpendEmoji &&
+        pgPlain.text.includes('JEV SPEND SETTING: MEDIUM (118 checks)') &&
+        pgPlain.text.includes('EST. JEV RUN SPEND: ~$0.0420 USD (1,000,000 in_tok · 18 calls)') &&
+        skillSrc.includes('SLOPGAP_SPEND OFF') &&
+        settingsDoc.includes('jev_spend_level') &&
+        wizOk,
+        `usd=${pgEmoji.runSpendUsd} plainEmoji=${plainHasSpendEmoji} wizOk=${wizOk}`
       );
     });
   } finally {

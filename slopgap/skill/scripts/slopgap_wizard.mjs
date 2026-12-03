@@ -29,7 +29,7 @@ import { fileURLToPath } from 'node:url';
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SOURCE_SKILL_DIR = path.resolve(SCRIPT_DIR, '..');
 
-const { applyConfigChange, getSlopgapHome, loadConfig } = await import(new URL('./slopgap_config.mjs', import.meta.url));
+const { applyConfigChange, estimateJevSpendUsd, getSlopgapHome, JEV_SPEND_LEVELS, loadConfig, normalizeJevSpendLevel, parseJevSpendLevel } = await import(new URL('./slopgap_config.mjs', import.meta.url));
 const {
   checkAccountStatus,
   getApiKeyStatus,
@@ -213,6 +213,9 @@ function buildStateSnapshot() {
     nodeVersion: process.version,
     skillSourceReady: fs.existsSync(path.join(SOURCE_SKILL_DIR, 'SKILL.md')),
     preset: cfg.preset,
+    jevSpendLevel: normalizeJevSpendLevel(cfg.jev_spend_level),
+    jevSpendEstimate: estimateJevSpendUsd(cfg),
+    jevSpendLevels: JEV_SPEND_LEVELS,
     mode: cfg.mode,
     workerCorrectionMode: cfg.worker_correction_mode || 'NUDGE',
     keyPresent: keyInfo.present,
@@ -761,13 +764,21 @@ function buildHtmlPage({ token, initialTab = 'install' }) {
     <div class="step-zone">
       <div class="step-zone-head">
         <span class="step-badge mono">STEP 2</span>
-        <span class="step-zone-title">Pick Starting Sensitivity</span>
-        <span class="step-zone-sub">Change anytime via /slopgap settings</span>
+        <span class="step-zone-title">Pick Sensitivity &amp; JEV Spend Setting</span>
+        <span class="step-zone-sub">Change anytime via /slopgap settings or SLOPGAP_SPEND</span>
       </div>
       <div class="card">
         <label class="radio-row"><input type="radio" name="preset" value="balanced" checked /> <span><strong>Balanced (Recommended):</strong> catches real drift and secret leaks, quiet on normal work.</span></label>
         <label class="radio-row"><input type="radio" name="preset" value="strict" /> <span><strong>Strict:</strong> tighter alerts for high-stakes or overnight runs.</span></label>
         <label class="radio-row"><input type="radio" name="preset" value="relaxed" /> <span><strong>Relaxed:</strong> fewer borderline alerts while brainstorming.</span></label>
+      </div>
+      <div class="card" style="margin-top:8px;">
+        <div class="sec-title mono" style="margin-bottom:6px;">JEV Spend Setting (checks per turn &amp; est. USD spend)</div>
+        <label class="radio-row"><input type="radio" name="jevSpendLevel" value="high" checked /> <span><strong>HIGH/DEFAULT (225 checks &middot; est. ~$0.0032/turn):</strong> full 225-check coverage + sliding windows (default).</span></label>
+        <label class="radio-row"><input type="radio" name="jevSpendLevel" value="medium" /> <span><strong>MEDIUM (118 checks &middot; est. ~$0.0025/turn):</strong> strips the 107 least-triggered checks across real runs.</span></label>
+        <label class="radio-row"><input type="radio" name="jevSpendLevel" value="low" /> <span><strong>LOW (53 checks &middot; est. ~$0.0018/turn):</strong> top core thinking, headline eyes, 2-hop rule/cap &amp; scope checks.</span></label>
+        <label class="radio-row"><input type="radio" name="jevSpendLevel" value="very_low" /> <span><strong>VERY LOW (27 checks &middot; est. ~$0.0008/turn):</strong> tightest high-trigger core (thinking rule/cap/goal, early-stop, headline eyes).</span></label>
+        <label class="radio-row"><input type="radio" name="jevSpendLevel" value="off" /> <span><strong>JEV OFF (0 checks &middot; $0.00 &mdash; no calls out):</strong> zero outbound JEV API calls; offline deterministic checks only.</span></label>
       </div>
     </div>
 
@@ -2196,6 +2207,8 @@ function buildHtmlPage({ token, initialTab = 'install' }) {
     }
     const rad = document.querySelector('input[name="preset"][value="' + st.preset + '"]');
     if (rad) rad.checked = true;
+    const spendRad = document.querySelector('input[name="jevSpendLevel"][value="' + (st.jevSpendLevel || 'high') + '"]');
+    if (spendRad) spendRad.checked = true;
     document.getElementById('keyCurrent').textContent = st.keyPresent
       ? 'Existing TypeSafe JEV key detected: ' + st.keySource
       : 'No TypeSafe JEV key saved yet. Paste your key below (or use --dry-run offline).';
@@ -2280,6 +2293,7 @@ function buildHtmlPage({ token, initialTab = 'install' }) {
     const selected = [...document.querySelectorAll('#targetsCard input[type="checkbox"]:checked')].map((x) => x.value);
     const customDir = (cbCustomDir && cbCustomDir.checked && customDirInput) ? customDirInput.value.trim() : '';
     const preset = document.querySelector('input[name="preset"]:checked')?.value || 'balanced';
+    const jevSpendLevel = document.querySelector('input[name="jevSpendLevel"]:checked')?.value || 'high';
     const stEl = document.getElementById('installStatus');
     const logEl = document.getElementById('installLog');
     if (!selected.length && !customDir) {
@@ -2289,10 +2303,12 @@ function buildHtmlPage({ token, initialTab = 'install' }) {
     }
     stEl.className = 'status-line mono';
     stEl.textContent = 'Installing /slopgap...';
-    const res = await apiPost('/api/install', { harnesses: selected, customDir, preset });
+    const res = await apiPost('/api/install', { harnesses: selected, customDir, preset, jevSpendLevel });
     if (res.ok) {
       stEl.className = 'status-line mono ok';
-      stEl.textContent = '\u25CF INSTALLED! Click Next: Page 2 to connect your TypeSafe JEV key.';
+      stEl.textContent = jevSpendLevel === 'off'
+        ? '\u25CF INSTALLED (JEV OFF \u2014 zero outbound API calls)! Ready to run /slopgap offline.'
+        : '\u25CF INSTALLED! Click Next: Page 2 to connect your TypeSafe JEV key.';
       logEl.textContent = (res.lines || []).join('\\n');
       if (res.state) renderState(res.state);
     } else {
@@ -2540,6 +2556,15 @@ export function createWizardServer({ initialTab = 'install', idleTimeoutMs = IDL
           lines.push(`PRESET SET -> ${preset} (~/.slopgap/config.json)`);
         } else {
           lines.push(`PRESET KEPT -> ${curCfg.preset} (existing threshold overrides preserved)`);
+        }
+        const reqSpend = body.jevSpendLevel !== undefined ? parseJevSpendLevel(body.jevSpendLevel) : null;
+        const curSpend = normalizeJevSpendLevel(curCfg.jev_spend_level);
+        if (reqSpend && reqSpend !== curSpend) {
+          const spendRes = applyConfigChange('jev_spend_level', reqSpend);
+          lines.push(`JEV SPEND SETTING -> ${spendRes.summary}`);
+        } else {
+          const est = estimateJevSpendUsd(curCfg);
+          lines.push(`JEV SPEND SETTING KEPT -> ${est.label} (${est.checks} checks · est. ${est.perTurnLabel})`);
         }
         sendJson(res, 200, { ok: true, lines, state: buildStateSnapshot() });
         return;

@@ -13,6 +13,7 @@ import path from 'node:path';
 import {
   getCredentialsPath,
   getSpendLedgerPath,
+  isJevOff,
   loadConfig,
   validateEndpoint,
 } from './slopgap_config.mjs';
@@ -252,11 +253,28 @@ export function recordSpendEvent({
   return row;
 }
 
-export async function checkAccountStatus({ timeoutMs = 10000 } = {}) {
+export async function checkAccountStatus({ timeoutMs = 10000, respectSpendOff = false } = {}) {
   const cfg = loadConfig();
   const endpoint = getDefaultEndpoint();
   const modelsUrl = `${getApiBaseOrigin(endpoint)}/v1/models`;
   const { key, source } = resolveApiKeyInternal();
+
+  if (respectSpendOff && isJevOff(cfg)) {
+    return {
+      connected: false,
+      status: 'JEV_OFF',
+      httpStatus: null,
+      latencyMs: 0,
+      requestId: null,
+      models: [],
+      activeModel: getDefaultModel(),
+      endpoint,
+      keySource: key ? source : 'Not configured',
+      preset: cfg.preset,
+      jevSpendLevel: 'off',
+      message: 'JEV SPEND SETTING is JEV OFF (0 checks — zero outbound API calls made). Set `jev_spend_level` to very_low, low, medium, or high to re-enable live JEV checks.',
+    };
+  }
 
   if (!key) {
     return {
@@ -361,7 +379,16 @@ export async function callJev({
   longContext = false,
   allowLongContextFallback = false,
   spendMeta = null,
+  config = null,
+  allowWhenJevOff = false,
 }) {
+  const activeCfg = config || loadConfig();
+  if (!allowWhenJevOff && isJevOff(activeCfg)) {
+    const err = new Error('Blocked outbound JEV call because jev_spend_level is set to JEV OFF (0 checks, no calls out).');
+    err.kind = 'jev_off';
+    err.permanent = true;
+    throw err;
+  }
   const safeEndpoint = validateEndpoint(endpoint);
   const { key: apiKey } = resolveApiKeyInternal();
   if (!apiKey) {

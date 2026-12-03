@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { callJev, hasApiKey, getDefaultModel } from './slopgap_client.mjs';
-import { getSlopgapHome, loadConfig } from './slopgap_config.mjs';
+import { getSlopgapHome, isJevOff, loadConfig } from './slopgap_config.mjs';
 import { buildPreToolQuestions, buildTiebreakSpec, evaluatePreToolAnswers, lintQuestionsCompliance } from './slopgap_questions.mjs';
 import { createEmptyContract, ingestUserMessages, loadStandingRuleSnippets, runDeterministicProvenanceCheck } from './slopgap_provenance.mjs';
 import { isSensitiveFilePath, redactDeep } from './slopgap_redact.mjs';
@@ -198,6 +198,18 @@ export async function evaluateHookPayload(rawPayload, { dryRun = false, unattend
     };
   }
 
+  // Hard JEV OFF gate: after deterministic secret-access & provenance checks pass, make ZERO outbound JEV calls.
+  if (isJevOff(config)) {
+    return {
+      harness: norm.harness,
+      decision: 'allow',
+      reason: 'JEV OFF (jev_spend_level=off): deterministic pre-tool checks passed; zero outbound JEV API calls made.',
+      fastPath: true,
+      jevOff: true,
+      deterministicFlags: detFlags,
+    };
+  }
+
   const allLog = contract.user_verbatim_log || [];
   const earlierRaw = allLog.filter((x) => (x.text || '').trim() && (x.text || '').trim() !== resolvedUser);
   const chosenEarlier = earlierRaw.length <= 4 ? earlierRaw : [earlierRaw[0], ...earlierRaw.slice(-3)];
@@ -271,6 +283,7 @@ export async function evaluateHookPayload(rawPayload, { dryRun = false, unattend
       model: getDefaultModel(),
       timeoutMs: 1500,
       maxRetries: 0,
+      config,
       spendMeta: { source: 'pretool', harness: norm.harness, callId: 'pretool_gate' },
     });
     const mergedAnswers = { ...(res.answers || {}) };
@@ -286,6 +299,7 @@ export async function evaluateHookPayload(rawPayload, { dryRun = false, unattend
         model: getDefaultModel(),
         timeoutMs: 1500,
         maxRetries: 0,
+        config,
         spendMeta: { source: 'pretool', harness: norm.harness, callId: 'pretool_gate__tiebreak' },
       });
       Object.assign(mergedAnswers, tieRes.answers || {});

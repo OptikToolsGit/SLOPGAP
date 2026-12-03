@@ -131,6 +131,7 @@ Type any control directly in the watcher chat to switch behavior live:
 | `SLOPGAP_COMPACT / SLOPGAP_VERBOSE` | Toggle single-block compact HUD view (default) vs. full multi-line cards |
 | `SLOPGAP_QUIET <N>m` | Set how often quiet all-clear updates post (default 5m) |
 | `SLOPGAP_FINISH OFF/ON` | Nudge the worker to finish known-unfinished tasks (default ON) |
+| `SLOPGAP_SPEND OFF/VERY_LOW/LOW/MEDIUM/HIGH` | Set JEV spend tier (`0`, `27`, `53`, `118`, or `225` checks; default `HIGH`) |
 | `/slopgap status` | Check JEV connection and install |
 | `/slopgap audit latest` | Audit the last turn (`--dry-run` for offline) |
 | `/slopgap inspect` | Read uncut transcript steps behind a flag |
@@ -172,7 +173,7 @@ PDF is in [`docs/SLOPGAP_PRODUCT_CARD.pdf`](docs/SLOPGAP_PRODUCT_CARD.pdf):
 - **Cheap:** TypeSafe JEV is `$0.042` per 1M input tokens (output is free): **~$0.001/turn**, **~$0.01/hr**, **~$0.08/day**, or **$0 offline if you use your own decision model, or if you have infinite $ have haiku do every JEV question lol** (`--dry-run`).
 - **Clean:** Zero tracking, zero `npm` deps, zero file deletes in `slopgap_poll.mjs`, `PreToolUse` hooks OFF by default (live nudges on confirmed drift can be switched to log-only anytime with `SLOPGAP_LOG`).
 - **Local secret scrub:** [`slopgap_redact.mjs`](slopgap/skill/scripts/slopgap_redact.mjs) strips API keys, tokens, and `.env` values on your PC before redacted snippets go to HTTPS `api.typesafe.ai` ([TypeSafe privacy policy](https://typesafe.ai/legal/privacy-policy)).
-- **Self-test:** `node slopgap/skill/scripts/slopgap_test.mjs --offline` (134 offline checks, 0 network calls).
+- **Self-test:** `node slopgap/skill/scripts/slopgap_test.mjs --offline` (138 offline checks, 0 network calls).
 
 ## JEV AND DATA COLLECTION:
 
