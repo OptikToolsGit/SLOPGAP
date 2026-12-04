@@ -51,7 +51,7 @@ You should never have to guess what a shared AI skill reads, writes, or sends ov
 ## Safety Guarantees
 
 1. **Read-Only Auditor by Default:** `/slopgap` never edits or deletes your project files and never runs your project's test suite or build commands.
-2. **Blocking Hooks Stay Disabled Unless You Opt In:** The installer **never** modifies your Claude Code `settings.json`. Real-time `PreToolUse` templates in `slopgap/skill/resources/` and the optional Delete Guard hook in `slopgap/skill/OPTIONAL_DELETE_GUARD_HOOK_R1/` stay inactive until you intentionally enable them.
+2. **Blocking Hooks Stay Disabled Unless You Opt In:** The installer **never** modifies your Claude Code `settings.json`. Real-time `PreToolUse` templates in `slopgap/skill/resources/` and the optional Delete Guard hook in `slopgap/skill/OPTIONAL_DELETE_GUARD_HOOK_R1/` stay inactive until you intentionally enable them. *(When `PreToolUse` hooks are enabled: refusals, malformed answers, auth blocks, and broken configs always fail safe to `ask`/`deny`; on transient network/local-server outages, `strict` mode fails safe while attended `nudge` mode logs `PRETOOL_API_FAIL_OPEN` and allows the call.)*
 3. **TypeSafe API Data Policy (`https://typesafe.ai/legal/privacy-policy`):** TypeSafe states it will not train or fine-tune models on your inputs, retains personal data as reasonably necessary to provide its services (zero data retention is enterprise-only), and deletes it on request.
 4. **Confidentiality Best Practice:** If a session contains regulated PII, client secrets, or proprietary material restricted by your organization from external APIs, use **`--dry-run`** so zero data leaves your computer.
 

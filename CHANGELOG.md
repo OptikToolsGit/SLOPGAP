@@ -37,7 +37,7 @@ All notable changes to `/slopgap` are documented in this file.
   - Eliminated idle-chat hijacking in 40% context rotation (always spawns a fresh detached `Sonnet 5.5` `medium` watcher via `start_session` + `detach_session`).
   - Banned foreground `&` detached waiters and added `DUPLICATE_WATCHER_WARNING` when another active watch folder already monitors the same session.
   - Scrubbed owner-specific references from public `SKILL.md` / `SETTINGS_GUIDE.md` and added opt-in `require_proposed_tag` and `require_explicit_go` config flags (default `false`) with neutral `PGCR` approval labels.
-- **Verification suite:** Expanded to `150` offline checks (including adversarial SSRF/metadata/credential/calibration hardening plus local mock Ollaya, Ollama, and `/v1/decisions` gateway round-trips) + `45` live `jev-1.14.0` synthetic turn cases (`31` drift, `14` false-positive guardrails) + `4` live `PreToolUse` checks + option-order invariance (`0` lint violations).
+- **Verification suite:** Expanded to `152` offline checks (including Neon + Fable 5.2 adversarial safety hardening for fail-closed corrupt/BOM/unknown-provider configs, SSRF/metadata/credential/calibration guards, hook settings parse protection, UNC citation guard, plus local mock Ollaya, Ollama, and `/v1/decisions` gateway round-trips) + `45` live `jev-1.14.0` synthetic turn cases (`31` drift, `14` false-positive guardrails) + `4` live `PreToolUse` checks + option-order invariance (`0` lint violations).
 
 ---
 

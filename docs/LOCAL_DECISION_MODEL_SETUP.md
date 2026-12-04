@@ -36,10 +36,10 @@ Ollaya is an open-source single-binary daemon built specifically for open decisi
   - Supports TypeSafe's full **1–256 questions per request** (so `/slopgap`'s 78-question `call1_authority` and 75-question `call4_scope` run in a single call without chunking) and accepts Slopgap's rich structured JSON `criteria` natively.
   - Preserves each model author's **fitted temperature calibration** (and includes `ollaya calibrate` to fit temperature calibration on your own labeled examples).
   - Pulls unmodified weights from Hugging Face (pinned by commit + SHA-256) or runs GGUF via `llama.cpp` across **CPU, NVIDIA CUDA, Apple Metal, AMD ROCm, and Windows Vulkan**.
-- **Install:**
-  - **Windows (PowerShell):** `irm https://ollaya.dev/install.ps1 | iex`
-  - **macOS / Linux:** `curl -fsSL https://ollaya.dev/install.sh | sh`
-  - **Desktop App / Docker:** `https://ollaya.dev/download` or `ghcr.io/ollaya-dev/ollaya`
+- **Install (verified `ollaya.dev` / `github.com/ollaya-dev/ollaya` — or inspect/download signed release binaries directly without piping to a shell):**
+  - **Direct Binaries / Desktop App (safest, no pipe-to-shell):** `https://ollaya.dev/download` or `https://github.com/ollaya-dev/ollaya/releases` or Docker `ghcr.io/ollaya-dev/ollaya`
+  - **Windows (PowerShell, only after user `GO`):** `irm https://ollaya.dev/install.ps1 | iex`
+  - **macOS / Linux (only after user `GO`):** `curl -fsSL https://ollaya.dev/install.sh | sh`
 - **Top Free Models on Ollaya:**
 
 | Model Tag | Size / Architecture | Hardware Fit | Notes & Licensing |
@@ -102,8 +102,8 @@ Ollama v0.35.0+ exposes a native `POST http://localhost:11434/v1/systemone` endp
 
 1. **NEVER install binaries, download multi-GB model weights, or start background daemons without explicit user approval (`GO`).** Inspect hardware and existing installs first, present a short recommendation, and wait for the user's pick.
 2. **NEVER ask the user to paste any API key or token into chat** (chat transcripts are written to disk).
-3. **NEVER configure `self_hosted_api_key_env` to `TYPESAFE_API_KEY`, `ANTHROPIC_API_KEY`, `AWS_*`, `GITHUB_TOKEN`, or any unrelated cloud/system secret.** `/slopgap` enforces a hard blocklist and runtime constant-time check so `TYPESAFE_API_KEY` is never sent to non-`*.typesafe.ai` hosts.
-4. **NEVER enable `allow_insecure_http true` for a public internet domain** unless the user explicitly asks for it (HTTP is already allowed automatically for `localhost`, `127.0.0.1`, RFC1918 LAN IPs, Tailscale `100.64/10` / `.ts.net`, IPv6 ULA, and single-label Docker hosts; cloud metadata SSRF IPs like `169.254.169.254` are unconditionally blocked).
+3. **NEVER configure `self_hosted_api_key_env` to `TYPESAFE_API_KEY`, `ANTHROPIC_API_KEY`, `AWS_*`, `GITHUB_*`, `VAULT_*`, or any unrelated cloud/system secret.** `/slopgap` blocks `TYPESAFE_*` plus known sensitive cloud/provider env var names and runs a runtime constant-time value check so `TYPESAFE_API_KEY` is never sent to non-`*.typesafe.ai` hosts.
+4. **NEVER enable `allow_insecure_http true` for a public internet domain** unless the user explicitly asks for it (HTTP is already allowed automatically for `localhost`, `127.0.0.1`, RFC1918 LAN IPs, Tailscale `100.64/10` / `.ts.net`, IPv6 ULA, and single-label Docker hosts; known cloud metadata IPs and hostnames like `169.254.169.254`, `168.63.129.16`, `192.0.0.192`, `fd00:ec2::254`, `fd20:ce::254`, and `metadata.google.internal` are blocked).
 5. **NEVER enable `PreToolUse` blocking hooks (`--apply-hooks`)** unless the user explicitly requests them.
 
 ---

@@ -1,6 +1,6 @@
 # Optional Delete Guard Hook for Claude Code (`OPTIONAL_DELETE_GUARD_HOOK_R1`)
 
-A zero-dependency, fail-closed Claude Code `PreToolUse` hook (`delete_guard_hook.py`) that deterministically blocks shell file deletions and overwrites of existing files before they execute - with zero LLM calls and `< 15ms` latency.
+A zero-dependency, fail-closed Claude Code `PreToolUse` hook (`delete_guard_hook.py`) that blocks known shell and script file-deletion or overwrite patterns before they execute - with zero LLM calls and `< 15ms` latency. *(Note: this is a fast best-effort pattern guard against accidental deletes, not an OS-level sandbox — compiled helper binaries or unlisted library calls are outside its scope, so always keep backups.)*
 
 > **For AI Agents Installing This Hook:** Read this entire file, follow the steps in order, NEVER delete or clobber existing entries in `~/.claude/settings.json`, and run the verification tests in Step 4 before reporting success.
 

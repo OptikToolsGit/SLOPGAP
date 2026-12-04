@@ -1250,6 +1250,24 @@ export async function checkAccountStatus({ timeoutMs = 10000, respectSpendOff = 
   const provider = normalizeProvider(cfg.provider);
   const selfHosted = provider === 'self_hosted';
   const activeModel = getDefaultModel(cfg);
+  if (cfg.config_error) {
+    return {
+      connected: false,
+      status: 'CONFIG_ERROR',
+      provider,
+      apiFormat: normalizeApiFormat(cfg.api_format),
+      wireFormat: null,
+      httpStatus: null,
+      latencyMs: 0,
+      requestId: null,
+      models: [],
+      activeModel,
+      endpoint: '',
+      keySource: 'Blocked (config_error)',
+      preset: cfg.preset,
+      message: cfg.config_error,
+    };
+  }
   let endpoint;
   try {
     endpoint = getDefaultEndpoint(cfg);
@@ -1709,6 +1727,12 @@ export async function callJev({
   allowWhenJevOff = false,
 }) {
   const activeCfg = config || loadConfig();
+  if (activeCfg.config_error) {
+    const err = new Error(activeCfg.config_error);
+    err.kind = 'config_error';
+    err.permanent = true;
+    throw err;
+  }
   if (!allowWhenJevOff && isJevOff(activeCfg)) {
     const err = new Error('Blocked outbound JEV call because jev_spend_level is set to JEV OFF (0 checks, no calls out).');
     err.kind = 'jev_off';
@@ -1720,7 +1744,14 @@ export async function callJev({
   const selfHosted = provider === 'self_hosted';
   const apiFormat = normalizeApiFormat(activeCfg.api_format);
   const resolvedModel = model || getDefaultModel(activeCfg);
-  const safeEndpoint = endpoint ? validateEndpoint(endpoint, activeCfg) : getDefaultEndpoint(activeCfg);
+  let safeEndpoint;
+  try {
+    safeEndpoint = endpoint ? validateEndpoint(endpoint, activeCfg) : getDefaultEndpoint(activeCfg);
+  } catch (e) {
+    e.kind = 'invalid_endpoint';
+    e.permanent = true;
+    throw e;
+  }
   const auth = resolveBackendAuth(activeCfg, safeEndpoint);
 
   if (auth.blockedReason) {

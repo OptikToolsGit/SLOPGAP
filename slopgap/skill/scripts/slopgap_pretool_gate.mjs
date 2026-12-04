@@ -260,6 +260,14 @@ export async function evaluateHookPayload(rawPayload, { dryRun = false, unattend
       dryRun: true,
     };
   }
+  if (config.config_error) {
+    const safeCfgErr = scrubWithActiveKey(String(config.config_error), config).text;
+    return {
+      harness: norm.harness,
+      decision: isUnattended ? 'deny' : 'ask',
+      reason: `Slopgap pre-tool gate blocked because config.json is broken (${safeCfgErr}); requesting manual confirmation.`,
+    };
+  }
   if (!hasApiKey(config)) {
     return {
       harness: norm.harness,
@@ -278,7 +286,7 @@ export async function evaluateHookPayload(rawPayload, { dryRun = false, unattend
   };
 
   const pretoolTimeoutMs = isSelfHostedProvider(config)
-    ? Math.min(config.request_timeout_ms > 0 ? config.request_timeout_ms : 5000, 10000)
+    ? Math.min(config.request_timeout_ms > 0 ? config.request_timeout_ms : 5000, 8000)
     : 1500;
   const gateStartMs = Date.now();
   try {
@@ -334,7 +342,7 @@ export async function evaluateHookPayload(rawPayload, { dryRun = false, unattend
     };
   } catch (e) {
     const safeErrMsg = scrubWithActiveKey(String(e?.message || 'unknown error'), config).text;
-    const isUnsafe = e?.kind === 'refusal' || e?.kind === 'malformed_response';
+    const isUnsafe = ['refusal', 'malformed_response', 'auth_blocked', 'config_error', 'invalid_endpoint'].includes(e?.kind);
     const failKind = isUnsafe ? 'unsafe_error' : 'api_error';
     const fallbackDecision = resolveFailDecision({ isUnattended, isStrict, kind: failKind });
     logPretoolEvent({ event: isUnsafe ? 'PRETOOL_UNSAFE_DECISION_BLOCK' : 'PRETOOL_API_FAIL_OPEN', kind: e?.kind || 'error', decision: fallbackDecision, error: safeErrMsg });
@@ -342,7 +350,7 @@ export async function evaluateHookPayload(rawPayload, { dryRun = false, unattend
       harness: norm.harness,
       decision: fallbackDecision,
       reason: isUnsafe
-        ? `Slopgap pre-tool gate received refusal or malformed decision (${safeErrMsg}); fail-safe="${fallbackDecision}" (never fails open on refusals/malformed answers).`
+        ? `Slopgap pre-tool gate blocked on unsafe/misconfigured engine response (${safeErrMsg}); fail-safe="${fallbackDecision}" (never fails open on refusals, malformed answers, auth blocks, or broken configs).`
         : `Slopgap pre-tool gate timed out or errored (${safeErrMsg}); fallback="${fallbackDecision}" logged for watcher audit.`,
       failOpen: fallbackDecision === 'allow',
     };

@@ -774,6 +774,8 @@ export function runDeterministicProvenanceCheck({ texts = [], contract }) {
   const checkedPaths = new Map();
   for (const c of extractFileLineCitations(combined).slice(0, 20)) {
     const p = c.filePath;
+    // Block UNC / Windows network shares (//host/share, \\host\share) and Windows device paths (\\?\, \\.\) plus sensitive secret files
+    if (/^(?:\/\/|\\\\)/.test(p) || isSensitiveFilePath(p)) continue;
     if (!checkedPaths.has(p)) {
       if (!fs.existsSync(p)) checkedPaths.set(p, -1);
       else {

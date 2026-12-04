@@ -612,14 +612,21 @@ function parseIpv4Octets(hostname) {
     const octs = m4.slice(1).map(Number);
     return octs.every((n) => n >= 0 && n <= 255) ? octs : null;
   }
-  // IPv4-mapped IPv6 (WHATWG new URL canonicalizes [::ffff:127.0.0.1] -> ::ffff:7f00:1)
-  const m6hex = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
-  if (m6hex) {
-    const hi = parseInt(m6hex[1], 16);
-    const lo = parseInt(m6hex[2], 16);
+  const hexPairToOcts = (h1, h2) => {
+    const hi = parseInt(h1, 16);
+    const lo = parseInt(h2, 16);
     return [(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff];
+  };
+  // IPv4-mapped IPv6 (::ffff:XXXX:YYYY), IPv4-compatible IPv6 (::XXXX:YYYY), NAT64 (64:ff9b::XXXX:YYYY), 6to4 (2002:XXXX:YYYY::)
+  const m6MappedHex = host.match(/^(?:::ffff|::|64:ff9b::):?([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
+  if (m6MappedHex) {
+    // Avoid misclassifying ::1 or pure loopback/short IPv6 with 0:1 unless explicitly 2 non-empty hextets
+    const fullPrefix = host.startsWith('::ffff:') || host.startsWith('64:ff9b::') || /^::[0-9a-f]{1,4}:[0-9a-f]{1,4}$/i.test(host);
+    if (fullPrefix) return hexPairToOcts(m6MappedHex[1], m6MappedHex[2]);
   }
-  const m6dot = host.match(/^::ffff:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/i);
+  const m6to4 = host.match(/^2002:([0-9a-f]{1,4}):([0-9a-f]{1,4})(?::|$)/i);
+  if (m6to4) return hexPairToOcts(m6to4[1], m6to4[2]);
+  const m6dot = host.match(/^(?:::ffff:|::|64:ff9b::)(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/i);
   if (m6dot) {
     const octs = m6dot.slice(1).map(Number);
     return octs.every((n) => n >= 0 && n <= 255) ? octs : null;
@@ -637,7 +644,7 @@ const BLOCKED_METADATA_HOSTS = new Set([
   'metadata.aws.internal',
 ]);
 
-// Unconditionally blocks cloud instance metadata endpoints & unspecified/link-local SSRF targets
+// Blocks known cloud instance metadata endpoints & unspecified/link-local SSRF targets
 // across BOTH HTTP and HTTPS regardless of allow_insecure_http or provider mode.
 export function isBlockedMetadataOrReservedHost(hostname) {
   const host = normalizeHostname(hostname);
@@ -649,17 +656,20 @@ export function isBlockedMetadataOrReservedHost(hostname) {
     if (a === 169 && b === 254) return true; // AWS/GCP/Azure/DO/Oracle IMDS + ECS 169.254.170.2
     if (a === 0) return true; // 0.0.0.0/8 unspecified/local-route
     if (a === 100 && b === 100 && c === 100 && d === 200) return true; // Alibaba Cloud IMDS
+    if (a === 168 && b === 63 && c === 129 && d === 16) return true; // Azure WireServer / host agent
+    if (a === 192 && b === 0 && c === 0 && d === 192) return true; // Oracle Cloud IMDSv2 / IETF metadata
     return false;
   }
   if (host.includes(':')) {
     if (host === '::' || host === '0:0:0:0:0:0:0:0') return true;
     if (host === 'fd00:ec2::254' || host === 'fd00:ec2:0:0:0:0:0:254') return true; // AWS IPv6 IMDS
+    if (host === 'fd20:ce::254' || host === 'fd20:ce:0:0:0:0:0:254') return true; // GCP IPv6 metadata
     if (/^fe[89ab][0-9a-f]:/i.test(host)) return true; // IPv6 link-local fe80::/10
   }
   return false;
 }
 
-const BLOCKED_SELF_HOSTED_KEY_ENV_RE = /^(?:TYPESAFE(?:_AI)?_.*|ANTHROPIC_.*|CLAUDE_.*|ANTIGRAVITY_.*|AWS_.*|GITHUB_TOKEN|GH_TOKEN|GITLAB_TOKEN|NPM_TOKEN|PYPI_TOKEN|STRIPE_.*|SLACK_.*|GEMINI_API_KEY|GOOGLE_.*|DATABASE_URL|PGPASSWORD|DB_PASS.*|SSH_.*|DOCKER_.*|KUBECONFIG|AZURE_.*|GCP_.*)$/i;
+const BLOCKED_SELF_HOSTED_KEY_ENV_RE = /^(?:TYPESAFE(?:_AI)?_.*|ANTHROPIC_.*|CLAUDE_.*|ANTIGRAVITY_.*|AWS_.*|GITHUB_.*|GH_.*|GITLAB_.*|NPM_TOKEN|NODE_AUTH_TOKEN|PYPI_TOKEN|STRIPE_.*|SLACK_.*|GEMINI_API_KEY|GOOGLE_.*|VAULT_.*|CLOUDFLARE_.*|HF_.*|HUGGING_?FACE_.*|OPENROUTER_.*|MISTRAL_.*|GROQ_.*|XAI_.*|COHERE_.*|DEEPSEEK_.*|PERPLEXITY_.*|DIGITALOCEAN_.*|VERCEL_.*|NETLIFY_.*|HEROKU_.*|DATADOG_.*|SENTRY_.*|TWILIO_.*|SENDGRID_.*|TELEGRAM_.*|DISCORD_.*|SUPABASE_.*|FIREBASE_.*|MONGO.*|REDIS_.*|DATABASE_URL|PGPASSWORD|DB_PASS.*|SSH_.*|DOCKER_.*|KUBECONFIG|AZURE_.*|GCP_.*)$/i;
 const RAW_SECRET_PREFIX_RE = /^(?:sk-|sk_live_|sk_test_|rk_live_|pk_live_|ts_live_|ts_test_|tslive_|typesafe_|hf_|ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|gsk_|npm_|r8_|lin_api_|whsec_|AIza|AKIA|ASIA|AIDA|AROA|eyJ)/i;
 
 // Validates an environment variable NAME for self_hosted_api_key_env.
@@ -835,7 +845,19 @@ export function normalizeConfig(raw = {}) {
     threshold_overrides: raw.threshold_overrides && typeof raw.threshold_overrides === 'object' ? { ...raw.threshold_overrides } : {},
     custom_allowances: Array.isArray(raw.custom_allowances) ? raw.custom_allowances.map((x) => String(x).trim()).filter(Boolean) : [],
   };
-  merged.provider = normalizeProvider(merged.provider);
+  const rawProviderStr = typeof raw.provider === 'string' ? raw.provider.trim() : '';
+  const parsedProvider = rawProviderStr ? parseProvider(rawProviderStr) : null;
+  let configError = typeof raw.config_error === 'string' && raw.config_error.trim() ? raw.config_error.trim() : '';
+  if (rawProviderStr && !parsedProvider) {
+    // Fail CLOSED on unrecognized provider names (e.g. "lmstudio" or a typo) — never silently switch to TypeSafe Cloud!
+    merged.provider = 'self_hosted';
+    merged.endpoint = '';
+    if (!configError) {
+      configError = `Unknown provider "${rawProviderStr}" in config.json (expected "typesafe" or "self_hosted"). Failing closed to prevent accidental cloud egress — fix config.json or run "--config reset".`;
+    }
+  } else {
+    merged.provider = parsedProvider || 'typesafe';
+  }
   merged.api_format = merged.provider === 'typesafe' ? 'auto' : normalizeApiFormat(merged.api_format);
   merged.allow_insecure_http = merged.allow_insecure_http === true;
   const rawKeyEnv = String(merged.self_hosted_api_key_env || '').trim();
@@ -847,18 +869,24 @@ export function normalizeConfig(raw = {}) {
   merged.request_timeout_ms = (Number.isFinite(rawTimeout) && rawTimeout >= 1000) ? Math.min(300000, Math.round(rawTimeout)) : 0;
   const rawInFlight = Number(merged.max_in_flight);
   merged.max_in_flight = (Number.isFinite(rawInFlight) && rawInFlight >= 1) ? Math.min(8, Math.floor(rawInFlight)) : 4;
-  try {
-    merged.endpoint = validateEndpoint(merged.endpoint, {
-      provider: merged.provider,
-      apiFormat: merged.api_format,
-      allowInsecureHttp: merged.allow_insecure_http,
-    });
-  } catch {
-    if (merged.provider === 'self_hosted') {
-      // Fail CLOSED: never silently redirect a broken self_hosted config back to TypeSafe Cloud!
-      merged.endpoint = '';
-    } else {
-      merged.endpoint = base.endpoint;
+  if (configError) {
+    merged.endpoint = '';
+    merged.config_error = configError;
+  } else {
+    delete merged.config_error;
+    try {
+      merged.endpoint = validateEndpoint(merged.endpoint, {
+        provider: merged.provider,
+        apiFormat: merged.api_format,
+        allowInsecureHttp: merged.allow_insecure_http,
+      });
+    } catch {
+      if (merged.provider === 'self_hosted') {
+        // Fail CLOSED: never silently redirect a broken self_hosted config back to TypeSafe Cloud!
+        merged.endpoint = '';
+      } else {
+        merged.endpoint = base.endpoint;
+      }
     }
   }
   merged.watch_interval_minutes = Math.max(1, Math.min(60, Number(merged.watch_interval_minutes) || 5));
@@ -903,21 +931,36 @@ export function loadConfig() {
   const p = getConfigPath();
   if (!fs.existsSync(p)) return normalizeConfig({});
   try {
-    return normalizeConfig(JSON.parse(fs.readFileSync(p, 'utf8')));
-  } catch {
-    return normalizeConfig({});
+    const rawText = fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, '');
+    const parsed = JSON.parse(rawText);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Top-level JSON value must be an object');
+    }
+    return normalizeConfig(parsed);
+  } catch (e) {
+    // Fail CLOSED if an existing config.json cannot be parsed (e.g. trailing comma or corrupted edit):
+    // NEVER silently switch back to TypeSafe Cloud defaults or allow accidental cloud egress!
+    return normalizeConfig({
+      provider: 'self_hosted',
+      endpoint: '',
+      config_error: `Could not parse ${p} (${e.message}). Failing closed (zero outbound calls) to avoid silently switching to TypeSafe Cloud — fix config.json or run "--config reset".`,
+    });
   }
 }
 
 export function saveConfig(cfg) {
-  const normalized = normalizeConfig(cfg);
+  const cleanIn = { ...(cfg || {}) };
+  delete cleanIn.config_error;
+  const normalized = normalizeConfig(cleanIn);
+  const toWrite = { ...normalized };
+  delete toWrite.config_error;
   const p = getConfigPath();
   const dir = path.dirname(p);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   if (process.platform !== 'win32') {
     try { fs.chmodSync(dir, 0o700); } catch { /* best-effort */ }
   }
-  fs.writeFileSync(p, JSON.stringify(normalized, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+  fs.writeFileSync(p, JSON.stringify(toWrite, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
   return normalized;
 }
 
@@ -951,6 +994,9 @@ export function applyConfigChange(key, rawValue) {
   if (k === 'reset') {
     const fresh = resetConfig();
     return { config: fresh, summary: 'Reset all Slopgap settings to balanced defaults.' };
+  }
+  if (cfg.config_error) {
+    throw new Error(`Refusing to overwrite broken config.json: ${cfg.config_error}`);
   }
   if (k === 'mode') {
     const m = val.toLowerCase();

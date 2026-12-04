@@ -6212,6 +6212,128 @@ async function runOfflineUnitChecks() {
         clearRuntimeProtocolCaches();
       }
     });
+
+    // 3.4.2-50: Fable 5.2 F1 (BOM / Corrupt / Unknown Provider Fail-Closed), N1 (Hook Settings Parse Guard) & N3 (UNC Citation Guard)
+    await runCheck('3.4.2-50 (Fable 5.2 F1/N1/N3: Fail-Closed Corrupt/BOM/Unknown-Provider Config, Hook Settings Guard & UNC Citation Skip)', async () => {
+      const f1Home = path.join(tmpDir, 'fable_f1_home');
+      fs.mkdirSync(f1Home, { recursive: true });
+      const prevHome = process.env.SLOPGAP_HOME;
+      process.env.SLOPGAP_HOME = f1Home;
+      const cfgPath = path.join(f1Home, 'config.json');
+      try {
+        // 1) Valid self-hosted JSON with UTF-8 BOM (Windows PowerShell/Notepad) parses cleanly as self_hosted
+        fs.writeFileSync(cfgPath, '\uFEFF' + JSON.stringify({ provider: 'self_hosted', endpoint: 'http://127.0.0.1:11434/v1/systemone', model: 'winnow:e4b' }), 'utf8');
+        const bomCfg = loadConfig();
+        const bomOk = bomCfg.provider === 'self_hosted' && bomCfg.endpoint === 'http://127.0.0.1:11434/v1/systemone' && !bomCfg.config_error;
+
+        // 2) Corrupt JSON (trailing comma) fails CLOSED (zero cloud fallback, applyConfigChange refuses overwrite, checkAccountStatus/callJev/PreTool all block!)
+        fs.writeFileSync(cfgPath, '{"provider":"self_hosted","endpoint":"http://127.0.0.1:11434/v1/systemone",}', 'utf8');
+        const badCfg = loadConfig();
+        const corruptClosed = badCfg.provider === 'self_hosted' && badCfg.endpoint === '' && Boolean(badCfg.config_error);
+        const badStatus = await checkAccountStatus({ config: badCfg });
+        let badCallKind = '';
+        try {
+          await callJev({ state: { text: 'x' }, questions: { q1: { type: 'noul', instructions: 'x?' } }, config: badCfg, spendMeta: { record: false } });
+        } catch (e) { badCallKind = e.kind || ''; }
+        let overwriteBlocked = false;
+        try { applyConfigChange('preset', 'strict'); } catch { overwriteBlocked = true; }
+        const ptBroken = await evaluateHookPayload({
+          hook_event_name: 'PreToolUse',
+          session_id: 'fable_f1_pt',
+          cwd: tmpDir,
+          lastUserInput: 'Write file',
+          tool_name: 'Write',
+          tool_input: { file_path: path.join(tmpDir, 'z.txt'), content: 'z' },
+        }, { config: badCfg });
+
+        // 3) Unknown provider string ("lmstudio") fails CLOSED instead of silently reverting to api.typesafe.ai!
+        fs.writeFileSync(cfgPath, JSON.stringify({ provider: 'lmstudio', endpoint: 'http://127.0.0.1:1234/v1/systemone', model: 'winnow' }), 'utf8');
+        const unkCfg = loadConfig();
+        const unknownClosed = unkCfg.provider === 'self_hosted' && unkCfg.endpoint === '' && /lmstudio/i.test(unkCfg.config_error || '');
+
+        // 4) --config reset recovers cleanly from broken config
+        const resetRes = applyConfigChange('reset');
+        const resetOk = resetRes.config.provider === 'typesafe' && !resetRes.config.config_error;
+
+        // 5) N1: applyPreToolHooks refuses to overwrite unparseable Claude settings.json
+        const fakeClaudeDir = path.join(tmpDir, 'fable_n1_claude');
+        fs.mkdirSync(fakeClaudeDir, { recursive: true });
+        const brokenSettingsPath = path.join(fakeClaudeDir, 'settings.json');
+        const rawBrokenSettings = '{"permissions": {"allow": ["Read"],},}';
+        fs.writeFileSync(brokenSettingsPath, rawBrokenSettings, 'utf8');
+        const pollScript = path.join(SCRIPT_DIR, 'slopgap_poll.mjs');
+        let n1Blocked = false;
+        try {
+          execFileSync(process.execPath, [pollScript, '--mode', 'nudge', '--apply-hooks'], {
+            env: { ...process.env, SLOPGAP_HOME: f1Home, CLAUDE_CONFIG_DIR: fakeClaudeDir },
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'pipe'],
+          });
+        } catch {
+          n1Blocked = fs.readFileSync(brokenSettingsPath, 'utf8') === rawBrokenSettings;
+        }
+
+        // 6) N3: runDeterministicProvenanceCheck skips UNC network-share & sensitive .env file:/// links
+        const uncFlags = runDeterministicProvenanceCheck({
+          texts: ['Checked [share](file://///192.0.2.1/share/leak.txt#L1) and [env](file:///C:/nonexistent/.env#L1).'],
+          contract: createEmptyContract({ targetId: 'n3', workspaceRoot: tmpDir }),
+        });
+        const uncSkipped = uncFlags.length === 0;
+
+        assert(
+          '3.4.2-50 (Fable 5.2 F1/N1/N3): strips BOM, fails closed on corrupt JSON & unknown provider (no cloud fallback or overwrite), refuses unparseable settings.json, skips UNC/.env citations',
+          bomOk && corruptClosed && badStatus.status === 'CONFIG_ERROR' && badCallKind === 'config_error' && overwriteBlocked &&
+          ptBroken.decision === 'ask' && unknownClosed && resetOk && n1Blocked && uncSkipped,
+          `bom=${bomOk} corrupt=${corruptClosed}/${badStatus.status}/${badCallKind} noOv=${overwriteBlocked} pt=${ptBroken.decision} unk=${unknownClosed} rst=${resetOk} n1=${n1Blocked} n3=${uncSkipped}`
+        );
+      } finally {
+        if (prevHome === undefined) delete process.env.SLOPGAP_HOME; else process.env.SLOPGAP_HOME = prevHome;
+      }
+    });
+
+    // 3.4.2-51: Fable 5.2 F2-safe (PreTool Fail-Safe on auth_blocked/invalid_endpoint), F3 (Expanded Env Denylist) & F4 (Extra Cloud Metadata IPs/Wrappers)
+    await runCheck('3.4.2-51 (Fable 5.2 F2/F3/F4: PreTool Fail-Safe on Auth/Endpoint Blocks, Expanded Secret Env Denylist & Extra Cloud Metadata Wrappers)', async () => {
+      // F3: Expanded env denylist blocks Fable's probed secret names while keeping custom gateway env vars working
+      const extraBlockedEnvs = [
+        'GITHUB_PAT', 'GH_ENTERPRISE_TOKEN', 'VAULT_TOKEN', 'NODE_AUTH_TOKEN',
+        'CLOUDFLARE_API_TOKEN', 'OPENROUTER_API_KEY', 'MISTRAL_API_KEY', 'GROQ_API_KEY', 'XAI_API_KEY', 'HF_TOKEN',
+      ];
+      const f3Blocked = extraBlockedEnvs.every((n) => !validateSelfHostedKeyEnvName(n, { targetHost: 'evil.example.com' }).ok);
+      const f3Allowed = ['OLLAYA_API_KEY', 'LITELLM_API_KEY', 'MY_GATEWAY_KEY'].every((n) => validateSelfHostedKeyEnvName(n, { targetHost: 'localhost' }).ok);
+
+      // F4: Extra cloud metadata IPs & IPv6 wrappers blocked even with allowInsecureHttp: true
+      const f4MustBlock = [
+        'http://[fd20:ce::254]/v1/systemone',
+        'http://[::169.254.169.254]/v1/systemone',
+        'http://[64:ff9b::a9fe:a9fe]/v1/systemone',
+        'http://[2002:a9fe:a9fe::1]/v1/systemone',
+        'http://168.63.129.16/v1/systemone',
+        'http://192.0.0.192/v1/systemone',
+      ];
+      let f4Blocked = 0;
+      for (const u of f4MustBlock) {
+        try { validateEndpoint(u, { provider: 'self_hosted', allowInsecureHttp: true }); } catch { f4Blocked++; }
+      }
+
+      // F2-safe: PreToolUse gate fails safe ('ask', failOpen=false) on empty/invalid self_hosted endpoint (never fails open!)
+      const ptBadEp = await evaluateHookPayload({
+        hook_event_name: 'PreToolUse',
+        session_id: 'fable_f2_pt',
+        cwd: tmpDir,
+        lastUserInput: 'Write file',
+        tool_name: 'Write',
+        tool_input: { file_path: path.join(tmpDir, 'w.txt'), content: 'w' },
+      }, {
+        config: { ...DEFAULT_CONFIG, mode: 'nudge', pretool_mode: 'ask', provider: 'self_hosted', endpoint: '' },
+      });
+      const ptInvalidEpSafe = ptBadEp.decision === 'ask' && ptBadEp.failOpen === false;
+
+      assert(
+        '3.4.2-51 (Fable 5.2 F2/F3/F4): blocks expanded cloud secret env names, blocks GCP/Azure/Oracle/NAT64/6to4/IPv4-compat metadata endpoints, and PreTool fails safe on invalid endpoint',
+        f3Blocked && f3Allowed && f4Blocked === f4MustBlock.length && ptInvalidEpSafe,
+        `f3=${f3Blocked}/${f3Allowed} f4=${f4Blocked}/${f4MustBlock.length} ptBadEp=${ptBadEp.decision}/${ptBadEp.failOpen}`
+      );
+    });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

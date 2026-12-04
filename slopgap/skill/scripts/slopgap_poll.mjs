@@ -1891,6 +1891,9 @@ function runConfig(opts) {
   console.log(th.orangeBold('● SLOPGAP // SETTINGS & GUARDRAIL CONTROLS'));
   console.log(th.rule());
   console.log(`  Config File       ${th.muted(getConfigPath())}`);
+  if (cfg.config_error) {
+    console.log(`  ${th.magBold('CONFIG ERROR')}      ${th.mag(cfg.config_error)}`);
+  }
   console.log(`  Enforcement Mode  ${th.orangeBold(cfg.mode)} ${th.muted('(monitor | nudge | strict)')}`);
   console.log(`  Worker Correction ${th.orangeBold(cfg.worker_correction_mode)} ${th.muted('(HARD | NUDGE | LOG)')}`);
   console.log(`  JEV Spend Setting ${th.orangeBold(spendEst.label)} ${th.muted(`(${spendEst.checks} checks · est. ${spendEst.perTurnLabel} · ${spendEst.runRangeLabel})`)}`);
@@ -2028,7 +2031,13 @@ function applyPreToolHooks(enable) {
     const agyPath = path.join(home, '.gemini', 'config', 'hooks.json');
     let obj = {};
     if (fs.existsSync(agyPath)) {
-      try { obj = JSON.parse(fs.readFileSync(agyPath, 'utf8')); } catch { obj = {}; }
+      try {
+        const parsed = JSON.parse(fs.readFileSync(agyPath, 'utf8').replace(/^\uFEFF/, ''));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Top-level JSON must be an object');
+        obj = parsed;
+      } catch (e) {
+        throw new Error(`Refusing to overwrite unparseable Antigravity hooks file "${agyPath}" (${e.message}). Fix JSON syntax first.`);
+      }
     }
     if (enable) {
       obj['slopgap-guard'] = {
@@ -2055,7 +2064,13 @@ function applyPreToolHooks(enable) {
     const ccPath = path.join(claudeDir, 'settings.json');
     let obj = {};
     if (fs.existsSync(ccPath)) {
-      try { obj = JSON.parse(fs.readFileSync(ccPath, 'utf8')); } catch { obj = {}; }
+      try {
+        const parsed = JSON.parse(fs.readFileSync(ccPath, 'utf8').replace(/^\uFEFF/, ''));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Top-level JSON must be an object');
+        obj = parsed;
+      } catch (e) {
+        throw new Error(`Refusing to overwrite unparseable Claude Code settings file "${ccPath}" (${e.message}). Fix JSON syntax first.`);
+      }
     }
     obj.hooks = obj.hooks && typeof obj.hooks === 'object' ? obj.hooks : {};
     const existing = Array.isArray(obj.hooks.PreToolUse) ? obj.hooks.PreToolUse : [];
@@ -2141,6 +2156,7 @@ function runPrivacy(opts) {
     third_party_dependencies: 0,
     provider: normalizeProvider(cfg.provider),
     active_endpoint: activeEndpoint || '(unset / invalid)',
+    ...(cfg.config_error ? { config_error: cfg.config_error } : {}),
     ...(endpointError ? { endpoint_error: endpointError } : {}),
     api_format: normalizeApiFormat(cfg.api_format),
     live_checks_send_session_excerpts_to_typesafe: endpointIsTypesafe,
@@ -3481,7 +3497,9 @@ async function runStatefulPoll(opts, { captureOutput = false } = {}) {
         : 'OFF';
       const deleteGuardStatus = hooks.delete_guard?.statusText || 'OFF';
       const activeBannerEndpoint = (() => { try { return getDefaultEndpoint(cfg); } catch { return cfg.endpoint || '(unset)'; } })();
-      const jevStatus = isJevOff(cfg)
+      const jevStatus = cfg.config_error
+        ? `CONFIG ERROR — failing closed (${cfg.config_error.slice(0, 100)})`
+        : isJevOff(cfg)
         ? `OFF (JEV OFF — zero outbound API calls; offline deterministic Watch Digest & provenance only)`
         : opts.dryRun
           ? `OFFLINE (--dry-run requested — zero network calls)`
