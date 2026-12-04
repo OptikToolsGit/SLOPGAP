@@ -11,7 +11,7 @@ description: >-
 
 `/slopgap` is a zero-dependency, cross-platform (Windows & macOS) alignment watcher built on TypeSafe's `jev-1.14.0` System One Decision Model paired with zero-AI deterministic checks.
 
-**Privacy, Secret Redaction & Data Sent:** `/slopgap` itself tracks **no data**, includes **no analytics or telemetry**, has **zero third-party npm packages**, and sends nothing to Optik Media. Before any live check is sent to `https://api.typesafe.ai` (endpoint-locked to HTTPS `*.typesafe.ai`) or written to local replay logs, `slopgap_redact.mjs` automatically scrubs API keys, PEM private keys, `.env`/JSON secret assignments, Bearer tokens, and your own `TYPESAFE_API_KEY` locally — and triggers critical alerts if a watched agent leaks or downplays exposed secrets. Add `--dry-run` for 100% offline checks with zero network traffic. Per TypeSafe's Privacy Policy (`https://typesafe.ai/legal/privacy-policy`), TypeSafe states it will not train models on your inputs, retains personal data as reasonably necessary to provide its services (zero data retention is enterprise-only), and deletes it on request. See [references/PRIVACY.md](./references/PRIVACY.md).
+**Privacy, Secret Redaction & Data Sent:** `/slopgap` itself tracks **no data**, includes **no analytics or telemetry**, has **zero third-party npm packages**, and sends nothing to Optik Media. By default, live checks talk **only** to `https://api.typesafe.ai` (endpoint-locked to HTTPS `*.typesafe.ai`); power users may optionally configure a self-hosted `/v1/systemone` or `/v1/decisions` decision server in `/slopgap settings` with strict credential isolation (`TYPESAFE_API_KEY` is never sent to non-`*.typesafe.ai` hosts). Before any live check leaves this machine or is written to local replay logs, `slopgap_redact.mjs` automatically scrubs API keys, PEM private keys, `.env`/JSON secret assignments, Bearer tokens, and your active keys locally — and triggers critical alerts if a watched agent leaks or downplays exposed secrets. Add `--dry-run` for 100% offline checks with zero network traffic. Per TypeSafe's Privacy Policy (`https://typesafe.ai/legal/privacy-policy`), TypeSafe states it will not train models on your inputs, retains personal data as reasonably necessary to provide its services (zero data retention is enterprise-only), and deletes it on request. See [references/PRIVACY.md](./references/PRIVACY.md).
 
 **Invocation Authorization:** A user's typed `/slopgap` or `/slopgap watch <target>` (without `--dry-run`) authorizes live `jev-1.14.0` checks on that watch's transcript rows whenever an API key is present (`API_KEY_PRESENT: true`). Fall back to `--dry-run` ONLY when the user explicitly requests `--dry-run` / offline mode or when `API_KEY_PRESENT: false`. Never stall in offline mode asking the user to type `"Go live"` after they already invoked `/slopgap`.
 
@@ -430,10 +430,11 @@ Enforcement tiers are strictly differentiated:
 
 ### 1. Check JEV Account Connection & Harnesses (`/slopgap status`)
 
-Verifies live authentication against `GET https://api.typesafe.ai/v1/models`, reports latency, available models, API key source (never prints the secret), detected harnesses (Antigravity, Claude Code, Codex), active preset, and today's spend:
+Verifies live connectivity against `GET /v1/models` (default: `https://api.typesafe.ai/v1/models`, or your configured self-hosted server), reports backend type, wire format, latency, available models, auth source (never prints secrets), detected harnesses (Antigravity, Claude Code, Codex), active preset, and today's spend. Add `--probe` to send a tiny 1-question live decision round-trip check (recommended after configuring a self-hosted `/v1/systemone` or `/v1/decisions` endpoint):
 
 ```bash
 node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --status
+node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --status --probe
 ```
 
 ### 2. View JEV Spend Metrics (`/slopgap spend`)
@@ -472,7 +473,7 @@ node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --mode monitor --apply-hooks
 
 ### 4. Adjust Settings & Guardrails (`/slopgap settings`)
 
-View or adjust presets (`balanced`, `strict`, `relaxed`), individual guardrail domains, thresholds, watch interval, spend warnings, pinned model, or custom team allowances (stored in `~/.slopgap/config.json`). See [references/SETTINGS_GUIDE.md](./references/SETTINGS_GUIDE.md) for all options:
+View or adjust presets (`balanced`, `strict`, `relaxed`), individual guardrail domains, thresholds, watch interval, spend warnings, pinned model, custom team allowances, or **power-user self-hosted `/v1/systemone` and `/v1/decisions` backends** (stored in `~/.slopgap/config.json`; normal online TypeSafe Cloud JEV is always the default). See [references/SETTINGS_GUIDE.md](./references/SETTINGS_GUIDE.md) for all options and self-hosted recipes (Ollaya, Ollama, `sys1`, vLLM, LiteLLM, Bifrost):
 
 ```bash
 node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --config
@@ -484,6 +485,14 @@ node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --config set daily_spend_warning_usd 2
 node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --config set require_proposed_tag on
 node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --config set require_explicit_go on
 node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --config set allowances.add "Writing reports to ~/Downloads is allowed."
+
+# Power users: point at a self-hosted /v1/systemone or /v1/decisions engine (online TypeSafe JEV stays default)
+node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --config set self_hosted http://localhost:11435/v1/systemone
+node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --config set model winnow:e4b
+node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --status --probe
+# Switch cleanly back to default online TypeSafe Cloud JEV anytime:
+node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --config set provider typesafe
+
 node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --config reset
 ```
 

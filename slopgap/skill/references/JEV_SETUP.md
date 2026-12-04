@@ -49,3 +49,4 @@ Choose whichever method feels easiest:
 - Type **`/slopgap status`** (or run `node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --status`). You should see **`CONNECTED`** and your latency in milliseconds!
 - Type **`/slopgap spend`** anytime to view your exact local token counts, USD spend, and daily budget bar.
 - Want to test without calling the API at all? Add `--dry-run` to any `/slopgap audit` command for 100% offline deterministic checks.
+- **Power users (Self-Hosted `/v1/systemone` & `/v1/decisions`):** Normal online TypeSafe JEV is always the default, but you can point `/slopgap` at a self-hosted decision server (Ollaya, Ollama 0.35+, `sys1`, vLLM, LiteLLM, Bifrost) anytime in `/slopgap settings` (`--config set self_hosted http://localhost:11435/v1/systemone`). See [SETTINGS_GUIDE.md](./SETTINGS_GUIDE.md).

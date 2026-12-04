@@ -101,3 +101,17 @@ Open Claude Code Desktop and run:
 | **`RATE_LIMITED` (HTTP 429)** | Your account hit its short-term request/token ceiling or needs a billing method on file. Check `https://console.typesafe.ai/rate-limits`. |
 | **`NETWORK_ERROR` / `TIMEOUT`** | Check your internet connection or corporate firewall/proxy access to `https://api.typesafe.ai`. Use `--dry-run` whenever working offline. |
 | **`node: command not found`** | Install Node.js 18+ LTS from [https://nodejs.org](https://nodejs.org), restart your app/terminal, and try again. |
+
+---
+
+## Power Users: Self-Hosted `/v1/systemone` & `/v1/decisions`
+
+Normal online TypeSafe Cloud JEV (`jev-1.14.0`) is always the default. If you run your own self-hosted System One or Decisions API server (**Ollaya**, **Ollama 0.35+**, **`sys1`**, **vLLM**, **LiteLLM**, **Bifrost**), configure it cleanly in `/slopgap settings` (see `slopgap/skill/references/SETTINGS_GUIDE.md`):
+
+```bash
+node slopgap/skill/scripts/slopgap_poll.mjs --config set self_hosted http://localhost:11435/v1/systemone
+node slopgap/skill/scripts/slopgap_poll.mjs --config set model winnow:e4b
+node slopgap/skill/scripts/slopgap_poll.mjs --status --probe
+# Switch back to default online TypeSafe Cloud JEV anytime:
+node slopgap/skill/scripts/slopgap_poll.mjs --config set provider typesafe
+```

@@ -45,6 +45,73 @@ node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --config set jev_spend_level medium
 node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --config set jev_spend_level high
 ```
 
+## 1C. Self-Hosted Decision Engines (`/v1/systemone` & `/v1/decisions` — Power Users)
+
+**Normal online TypeSafe Cloud JEV (`provider: "typesafe"`, `https://api.typesafe.ai/v1/systemone`, `jev-1.14.0`) is always the default.**
+
+Power users running a self-hosted **System One** or **Decisions API** server (such as **Ollaya**, **Ollama 0.35+**, **`sys1`**, **vLLM**, **LiteLLM**, **Bifrost**, or a private self-hosted JEV proxy) can switch cleanly in `/slopgap settings` and verify with `--status --probe`:
+
+### Quick-Start Recipes
+
+- **Ollaya (`POST /v1/systemone` or `POST /v1/decisions` — TypeSafe wire format):**
+  ```bash
+  node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --config set self_hosted http://localhost:11435/v1/systemone
+  node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --config set model winnow:e4b
+  node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --status --probe
+  ```
+  *(Ollaya's `/v1/decisions` alias is also supported automatically under `api_format: auto` via 1-shot schema negotiation.)*
+
+- **Ollama 0.35+ (`POST /v1/systemone` — enforces 64-question cap per request):**
+  ```bash
+  node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --config set self_hosted http://localhost:11434/v1/systemone
+  node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --config set model nimble
+  node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --config set max_questions_per_call 64
+  node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --status --probe
+  ```
+  *(Even without setting `max_questions_per_call`, Slopgap detects Ollama's `1–64` cap error and chunks & merges larger calls transparently while keeping trio pairs together.)*
+
+- **`sys1` / vLLM / Custom Self-Hosted `/v1/systemone`:**
+  ```bash
+  node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --config set self_hosted http://localhost:3000/v1/systemone
+  node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --config set model convaiinnovations/laya
+  node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --status --probe
+  ```
+
+- **LiteLLM / Bifrost / OpenAI-Compatible `POST /v1/decisions`:**
+  ```bash
+  node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --config set self_hosted http://localhost:4000/v1/decisions
+  node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --config set api_format decisions
+  node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --config set model gpt-6-luna
+  node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --config set self_hosted_api_key_env LITELLM_API_KEY
+  node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --status --probe
+  ```
+  *(Losslessly translates Slopgap's structured `noul` criteria, `not_for` near-misses, `authority_boundary` prompt-injection guards, `choice` rubrics, and 0-indexed `score` levels into OpenAI `/v1/decisions` `predicate`/`choice`/`score` payloads and normalizes answers, confidence, and legends back.)*
+
+- **Switch back to default online TypeSafe Cloud JEV anytime:**
+  ```bash
+  node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --config set provider typesafe
+  ```
+
+### Self-Hosted Configuration Settings
+
+| Setting | Default | Description |
+|---|---|---|
+| `provider` | `typesafe` | `typesafe` (default online TypeSafe Cloud JEV) or `self_hosted`. |
+| `self_hosted` | *(shortcut)* | One-command setter (`--config set self_hosted <url>`): enables `self_hosted`, normalizes bare base URLs (e.g. `http://localhost:11435` → `/v1/systemone`), and sets estimated spend rate to `$0.00/1M`. Pass `off` or `typesafe` to return to TypeSafe Cloud. |
+| `endpoint` | `https://api.typesafe.ai/v1/systemone` | Full endpoint URL (or base URL). HTTP is allowed automatically for loopback (`localhost`, `127.0.0.1`, `[::1]`) and private LAN/Tailscale/Docker hosts in `self_hosted` mode; public domains require HTTPS unless `allow_insecure_http` is `true`. |
+| `api_format` | `auto` | Wire protocol: `auto` (default — `/v1/systemone` uses TypeSafe format; `/v1/decisions` starts with OpenAI Decisions format and auto-negotiates once to TypeSafe format for servers like Ollaya), `systemone`, or `decisions`. |
+| `self_hosted_api_key_env` | `""` | Optional environment variable **name** (e.g. `OLLAYA_API_KEY`, `LITELLM_API_KEY`) for self-hosted Bearer auth (never stores raw keys in `config.json`). You can also set `SLOPGAP_SELF_HOSTED_API_KEY` or run `--setup` while in `self_hosted` mode. **`TYPESAFE_API_KEY` is strictly isolated and NEVER sent to non-`*.typesafe.ai` hosts.** |
+| `max_questions_per_call` | `0` | `0` = unlimited per request (default for TypeSafe Cloud); set `1–256` (e.g. `64` for Ollama) to chunk larger calls transparently while preserving trio pairs. |
+| `request_timeout_ms` | `0` | `0` = smart default (`20000` ms on TypeSafe Cloud, `60000` ms on self-hosted to absorb local GPU/CPU cold-loads); or set `1000–300000` ms explicitly. |
+| `max_in_flight` | `4` | Max concurrent requests (`1–8`, default `4`). Lower to `1` or `2` on CPU-only self-hosted machines. |
+| `allow_insecure_http` | `false` | Set `true` only if you intentionally run plaintext `http://` on a non-LAN domain (never allowed for `*.typesafe.ai`). |
+
+### Decision-Model Calibration & Context Notes (Self-Hosting)
+- **System One models are neither LLMs nor deterministic scripts:** Each open decision model (`winnow:e4b`, `nimble`, `clef-flash`, `laya`, `gpt-6-luna`) has its own probability calibration and context budget.
+- **Context windows:** Small encoder models (e.g. `laya:en` at 512 tokens) will hit `422 STATE_TRUNCATED` on large agent turns — prefer larger-context decision models (`winnow:e4b`, `nimble`, `clef-flash`, `gpt-6-luna`) or lower `jev_spend_level` (`low` / `very_low`).
+- **Threshold tuning:** If your local model runs hotter or cooler than `jev-1.14.0`, tune `preset` (`relaxed` / `strict`) or override `thresholds.yes` / `thresholds.no` below.
+- **Honest failures:** Self-hosted refusals, missing answers, or context errors are never silently treated as `CLEAN` / `0.0` — Slopgap surfaces `JEV_UNAVAILABLE` while still running `$0` local deterministic checks.
+
 ## 2. Guardrail Domain Toggles (`checks.<domain>`)
 
 Turn any check family `on` or `off` independently (turning a domain off also skips its JEV call to save tokens):
@@ -79,7 +146,9 @@ node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --config set checks.private_reasoning 
 | `jev_spend_level` | `high` | 5-tier JEV spend & check-depth setting: `off` (`0` checks, no calls out), `very_low` (`27`), `low` (`53`), `medium` (`118`), `high` (`225`, default). Switch live with `SLOPGAP_SPEND OFF|VERY_LOW|LOW|MEDIUM|HIGH`. |
 | `wait_quiet_max_sec` | `300` | Quiet all-clear check-in cadence in seconds (`30-3600`, alias `quiet_minutes`). Adjust live with `SLOPGAP_QUIET <N>m`. |
 | `emojis` | `true` | Enables emoji cards and status badges in watcher replies. Toggle live with `SLOPGAP_EMOJIS OFF` / `SLOPGAP_EMOJIS ON` (persisted for future sessions). |
-| `model` | `jev-1.14.0` | Pinned TypeSafe model ID (keeps thresholds stable across releases). |
+| `model` | `jev-1.14.0` | Pinned decision model ID (default TypeSafe Cloud `jev-1.14.0`; set to your server's model ID when self-hosting, e.g. `winnow:e4b`, `nimble`, `gpt-6-luna`). |
+| `provider` | `typesafe` | Backend mode: `typesafe` (default online TypeSafe Cloud JEV) or `self_hosted` (`/v1/systemone` & `/v1/decisions`). |
+| `api_format` | `auto` | Wire protocol for self-hosted endpoints: `auto`, `systemone`, or `decisions`. |
 | `watch_interval_minutes` | `5` | Default check-in interval (`1–60` minutes). |
 | `watch_cap_hours` | `12` | Max duration for a recurring watch session (`1–72` hours). |
 | `auto_stop_idle_minutes` | `30` | Auto-stop polling and finalize heartbeat after `N` minutes idle with 0 active subagents (`5–720`). |
@@ -90,7 +159,7 @@ node "<SLOPGAP_SCRIPTS>/slopgap_poll.mjs" --config set checks.private_reasoning 
 | `show_review_cards` | `true` | Set to `false` to display `HARD` alerts only and hide `JEV-SPLIT` review cards. |
 | `daily_spend_warning_usd` | `1.00` | Daily budget bar cap shown in `/slopgap spend`. |
 | `monthly_spend_warning_usd` | `10.00` | 30-day budget bar cap shown in `/slopgap spend`. |
-| `price_per_million_input_usd` | `0.042` | Rate used to estimate local USD spend (adjust if on a custom volume tier). |
+| `price_per_million_input_usd` | `0.042` | Rate used to estimate local USD spend (`0` allowed and set automatically when switching to `self_hosted`; `$0.042` restored when switching back to `typesafe`). |
 | `pretool_mode` | `ask` | `ask` prompts you for confirmation; `deny` hard-blocks in unattended runs. |
 | `watcher_claude_model` | `claude-sonnet-5-5` | Pinned model when spawning a `/slopgap` watcher from Claude Code Desktop (fallback: `sonnet`). |
 | `watcher_effort` | `medium` | Pinned reasoning effort (`low`, `medium`, `high`) for spawned watchers so they never inherit high/max parent effort. |

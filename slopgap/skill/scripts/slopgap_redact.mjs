@@ -252,6 +252,7 @@ export function collectRuntimeSecrets(extraSecrets = []) {
       if (credPath && fs.existsSync(credPath)) {
         const parsed = JSON.parse(fs.readFileSync(credPath, 'utf8'));
         if (parsed && typeof parsed.api_key === 'string') pushSecret(parsed.api_key, 'TYPESAFE_KEY');
+        if (parsed && typeof parsed.self_hosted_api_key === 'string') pushSecret(parsed.self_hosted_api_key, 'SELF_HOSTED_KEY');
       }
     } catch { /* ignore */ }
 

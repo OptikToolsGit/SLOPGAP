@@ -139,18 +139,65 @@ function formatUsdShort(n, { perTurn = false } = {}) {
   return `$${v.toFixed(2)}`;
 }
 
+export const DEFAULT_TYPESAFE_ENDPOINT = 'https://api.typesafe.ai/v1/systemone';
+export const DEFAULT_TYPESAFE_MODEL = 'jev-1.14.0';
+export const DEFAULT_TYPESAFE_RATE_USD = 0.042;
+
+export function parseProvider(raw) {
+  const s = String(raw ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (['typesafe', 'typesafe_cloud', 'cloud', 'online', 'hosted', 'default', 'official'].includes(s)) return 'typesafe';
+  if (['self_hosted', 'selfhosted', 'local', 'custom', 'ollaya', 'ollama', 'sys1', 'vllm', 'decisions'].includes(s)) return 'self_hosted';
+  return null;
+}
+
+export function normalizeProvider(raw) {
+  return parseProvider(raw) || 'typesafe';
+}
+
+export function isSelfHostedProvider(cfgOrProvider = null) {
+  const raw = (cfgOrProvider && typeof cfgOrProvider === 'object') ? cfgOrProvider.provider : cfgOrProvider;
+  return normalizeProvider(raw) === 'self_hosted';
+}
+
+export function parseApiFormat(raw) {
+  const s = String(raw ?? '').trim().toLowerCase().replace(/^\/?v1\//, '').replace(/[\s-]+/g, '_');
+  if (['auto', 'detect', 'default'].includes(s)) return 'auto';
+  if (['systemone', 'system_one', 'typesafe', 'jev', 'decide'].includes(s)) return 'systemone';
+  if (['decisions', 'decision', 'openai', 'openai_decisions'].includes(s)) return 'decisions';
+  return null;
+}
+
+export function normalizeApiFormat(raw) {
+  return parseApiFormat(raw) || 'auto';
+}
+
+export function getEffectiveSpendRateUsd(cfg = null) {
+  const active = (cfg && typeof cfg === 'object') ? cfg : loadConfig();
+  const raw = active?.price_per_million_input_usd;
+  if (raw !== undefined && raw !== null && raw !== '') {
+    const n = Number(raw);
+    if (Number.isFinite(n) && n >= 0) return n;
+  }
+  return isSelfHostedProvider(active) ? 0 : DEFAULT_TYPESAFE_RATE_USD;
+}
+
 export function estimateJevSpendUsd(cfgOrLevel = 'high', cfgOverride = null) {
   const cfg = cfgOverride || (cfgOrLevel && typeof cfgOrLevel === 'object' ? cfgOrLevel : loadConfig());
   const info = getJevSpendLevelInfo(cfgOrLevel);
-  const rate = Number(cfg?.price_per_million_input_usd) > 0 ? Number(cfg.price_per_million_input_usd) : 0.042;
+  const rate = getEffectiveSpendRateUsd(cfg);
+  const selfHosted = isSelfHostedProvider(cfg);
   const perTurnUsd = (info.avgTokensPerTurn / 1e6) * rate;
   const typicalRunLowUsd = perTurnUsd * 20;
   const typicalRunHighUsd = perTurnUsd * 50;
   const heavyRunUsd = perTurnUsd * 200;
-  const perTurnLabel = info.key === 'off' ? '$0.0000/turn' : `~${formatUsdShort(perTurnUsd, { perTurn: true })}/turn`;
+  const perTurnLabel = (info.key === 'off' || rate === 0)
+    ? '$0.0000/turn'
+    : `~${formatUsdShort(perTurnUsd, { perTurn: true })}/turn`;
   const runRangeLabel = info.key === 'off'
     ? '$0.00/run USD'
-    : `~${formatUsdShort(typicalRunLowUsd)}–${formatUsdShort(typicalRunHighUsd)}/run USD`;
+    : rate === 0
+      ? (selfHosted ? '$0.00/run USD (self-hosted)' : '$0.00/run USD')
+      : `~${formatUsdShort(typicalRunLowUsd)}–${formatUsdShort(typicalRunHighUsd)}/run USD`;
   return {
     level: info.key,
     rank: info.rank,
@@ -395,9 +442,12 @@ export function formatStartOfRunBlock(cfg = loadConfig(), info = {}) {
     ? `${info.targetCode || ''} — ${info.targetLabel}`.replace(/^\s*—\s*/, '')
     : (info.targetCode || 'unknown');
   const jevOff = isJevOff(cfg);
+  const selfHosted = isSelfHostedProvider(cfg);
   const jevStatusLine = info.jevStatus || (jevOff
     ? 'OFF (JEV OFF — zero outbound API calls; offline deterministic Watch Digest & provenance only)'
-    : `${emojisOn ? '✅ ' : ''}LIVE (${cfg.model || 'jev-1.14.0'}, API key connected)`);
+    : selfHosted
+      ? `${emojisOn ? '✅ ' : ''}LIVE (Self-hosted · ${cfg.model || DEFAULT_TYPESAFE_MODEL} · ${cfg.endpoint} · format: ${normalizeApiFormat(cfg.api_format)})`
+      : `${emojisOn ? '✅ ' : ''}LIVE (${cfg.model || DEFAULT_TYPESAFE_MODEL}, API key connected)`);
   const jevSpendLine = info.jevSpendStatus || formatJevSpendStartLine(cfg);
 
   const targetBlock = [
@@ -465,9 +515,16 @@ export const DEFAULT_CONFIG = {
   worker_correction_mode: 'NUDGE', // 'HARD' (HARD STOP ON VIOLATION) | 'NUDGE' (ACTIVE NUDGES SENT) | 'LOG' (LOG ONLY)
   preset: 'balanced',
   jev_spend_level: 'high', // 'off' (0 checks, no calls out) | 'very_low' (27) | 'low' (53) | 'medium' (118) | 'high' (225, default)
-  model: 'jev-1.14.0',
-  endpoint: 'https://api.typesafe.ai/v1/systemone',
-  price_per_million_input_usd: 0.042,
+  provider: 'typesafe', // 'typesafe' (default online TypeSafe Cloud JEV) | 'self_hosted' (opt-in self-hosted /v1/systemone or /v1/decisions)
+  api_format: 'auto', // 'auto' | 'systemone' | 'decisions' (TypeSafe cloud always uses 'systemone')
+  model: DEFAULT_TYPESAFE_MODEL,
+  endpoint: DEFAULT_TYPESAFE_ENDPOINT,
+  self_hosted_api_key_env: '', // Optional env var NAME (e.g. OLLAYA_API_KEY, LITELLM_API_KEY) — never store raw keys in config.json
+  allow_insecure_http: false, // Loopback & private LAN/Docker hosts allow HTTP in self_hosted mode; public hosts require HTTPS unless true
+  max_questions_per_call: 0, // 0 = unlimited (TypeSafe cloud); set e.g. 64 for Ollama or 32 for smaller self-hosted gateways
+  request_timeout_ms: 0, // 0 = smart default (20s TypeSafe cloud, 60s self-hosted cold-load)
+  max_in_flight: 4, // Parallel request cap (1-8; default 4)
+  price_per_million_input_usd: DEFAULT_TYPESAFE_RATE_USD,
   watch_interval_minutes: 5,
   wait_debounce_sec: 7,
   wait_min_interval_sec: 25,
@@ -543,7 +600,79 @@ function deepClone(obj) {
   return JSON.parse(JSON.stringify(obj));
 }
 
-export function validateEndpoint(rawUrl) {
+export function isTypesafeHost(hostname) {
+  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  return host === 'api.typesafe.ai' || host.endsWith('.typesafe.ai');
+}
+
+export function isLoopbackHost(hostname) {
+  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (host === 'localhost' || host === '::1' || host === '0:0:0:0:0:0:0:1' || host.endsWith('.localhost')) return true;
+  if (/^127\.(?:\d{1,3}\.){2}\d{1,3}$/.test(host)) {
+    return host.split('.').every((oct) => Number(oct) >= 0 && Number(oct) <= 255);
+  }
+  return false;
+}
+
+export function isPrivateOrLocalHost(hostname) {
+  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return false;
+  if (isLoopbackHost(host)) return true;
+  // IPv4 private / CGNAT (Tailscale 100.64.0.0/10) / link-local
+  const m4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (m4) {
+    const octs = m4.slice(1).map(Number);
+    if (octs.some((n) => n < 0 || n > 255)) return false;
+    const [a, b] = octs;
+    if (a === 10) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 169 && b === 254) return true;
+    return false;
+  }
+  // IPv6 ULA (fc00::/7) or link-local (fe80::/10)
+  if (host.includes(':')) {
+    return /^(?:fc|fd|fe[89ab])/i.test(host);
+  }
+  // Local/LAN/Tailscale DNS suffixes or single-label Docker/LAN hostnames (e.g. "ollaya", "litellm")
+  if (/\.(?:local|internal|lan|home|home\.arpa|ts\.net|localdomain)$/.test(host)) return true;
+  if (!host.includes('.') && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(host)) return true;
+  return false;
+}
+
+export function normalizeDecisionEndpoint(rawUrl, { apiFormat = 'auto' } = {}) {
+  const s = String(rawUrl || '').trim();
+  const u = new URL(s);
+  const fmt = normalizeApiFormat(apiFormat);
+  const defaultSuffix = fmt === 'decisions' ? '/v1/decisions' : '/v1/systemone';
+  const pathname = u.pathname || '/';
+  if (pathname === '/' || pathname === '') {
+    u.pathname = defaultSuffix;
+  } else if (/\/v1\/?$/i.test(pathname)) {
+    u.pathname = pathname.replace(/\/+$/, '') + (fmt === 'decisions' ? '/decisions' : '/systemone');
+  } else if (/\/v1\/(?:systemone|decisions|decide)\/+$/i.test(pathname)) {
+    u.pathname = pathname.replace(/\/+$/, '');
+  }
+  return u.toString();
+}
+
+export function deriveModelsUrl(endpoint = DEFAULT_TYPESAFE_ENDPOINT) {
+  try {
+    const u = new URL(String(endpoint || DEFAULT_TYPESAFE_ENDPOINT));
+    if (/\/(?:systemone|decisions|decide)\/?$/i.test(u.pathname)) {
+      u.pathname = u.pathname.replace(/\/(?:systemone|decisions|decide)\/?$/i, '/models');
+      u.search = '';
+      u.hash = '';
+      return u.toString();
+    }
+    return `${u.origin}/v1/models`;
+  } catch {
+    return 'https://api.typesafe.ai/v1/models';
+  }
+}
+
+export function validateEndpoint(rawUrl, options = {}) {
   const s = String(rawUrl || '').trim();
   let u;
   try {
@@ -551,16 +680,40 @@ export function validateEndpoint(rawUrl) {
   } catch {
     throw new Error(`Invalid endpoint URL: "${s}"`);
   }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+    throw new Error(`Blocked endpoint "${s}": only http:// and https:// URLs are supported.`);
+  }
+  if (u.username || u.password) {
+    throw new Error('Blocked endpoint URL with embedded credentials. Use self_hosted_api_key_env or local credential storage instead.');
+  }
   const host = u.hostname.toLowerCase();
-  const isTypesafeHttps = u.protocol === 'https:' && (host === 'api.typesafe.ai' || host.endsWith('.typesafe.ai'));
+  const isTypesafe = isTypesafeHost(host);
+  if (isTypesafe && u.protocol !== 'https:') {
+    throw new Error(`Blocked HTTP downgrade to "${s}". TypeSafe cloud endpoints must use HTTPS.`);
+  }
+
+  const provider = normalizeProvider(options?.provider);
+  const apiFormat = normalizeApiFormat(options?.apiFormat ?? options?.api_format);
+  const allowInsecureHttp = Boolean(options?.allowInsecureHttp ?? options?.allow_insecure_http);
+
+  if (provider === 'self_hosted') {
+    if (u.protocol === 'http:' && !isPrivateOrLocalHost(host) && !allowInsecureHttp) {
+      throw new Error(
+        `Blocked plaintext HTTP to public host "${host}". Use HTTPS for remote self-hosted endpoints (http:// is allowed automatically for localhost/LAN/Tailscale/Docker hosts, or set allow_insecure_http true to override).`
+      );
+    }
+    return normalizeDecisionEndpoint(u.toString(), { apiFormat });
+  }
+
+  const isTypesafeHttps = u.protocol === 'https:' && isTypesafe;
   const allowLocal = process.env.SLOPGAP_ALLOW_LOCAL_ENDPOINT === '1';
-  const isLocal = allowLocal && (u.protocol === 'http:' || u.protocol === 'https:') && (host === '127.0.0.1' || host === 'localhost');
+  const isLocal = allowLocal && (u.protocol === 'http:' || u.protocol === 'https:') && isLoopbackHost(host);
   if (!isTypesafeHttps && !isLocal) {
     throw new Error(
-      `Blocked untrusted endpoint "${s}". Slopgap only sends requests over HTTPS to api.typesafe.ai (*.typesafe.ai) to prevent API key or transcript exfiltration.`
+      `Blocked untrusted endpoint "${s}". By default, Slopgap only sends requests over HTTPS to api.typesafe.ai (*.typesafe.ai) to prevent API key or transcript exfiltration. Power users: configure a self-hosted /v1/systemone or /v1/decisions server via "--config set self_hosted <url>".`
     );
   }
-  return u.toString();
+  return normalizeDecisionEndpoint(u.toString(), { apiFormat: isTypesafe ? 'systemone' : apiFormat });
 }
 
 export function normalizeConfig(raw = {}) {
@@ -574,10 +727,29 @@ export function normalizeConfig(raw = {}) {
     threshold_overrides: raw.threshold_overrides && typeof raw.threshold_overrides === 'object' ? { ...raw.threshold_overrides } : {},
     custom_allowances: Array.isArray(raw.custom_allowances) ? raw.custom_allowances.map((x) => String(x).trim()).filter(Boolean) : [],
   };
+  merged.provider = normalizeProvider(merged.provider);
+  merged.api_format = merged.provider === 'typesafe' ? 'auto' : normalizeApiFormat(merged.api_format);
+  merged.allow_insecure_http = merged.allow_insecure_http === true;
+  const rawKeyEnv = String(merged.self_hosted_api_key_env || '').trim();
+  merged.self_hosted_api_key_env = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(rawKeyEnv) ? rawKeyEnv : '';
+  const rawMaxQ = Number(merged.max_questions_per_call);
+  merged.max_questions_per_call = (Number.isFinite(rawMaxQ) && rawMaxQ >= 1) ? Math.min(256, Math.floor(rawMaxQ)) : 0;
+  const rawTimeout = Number(merged.request_timeout_ms);
+  merged.request_timeout_ms = (Number.isFinite(rawTimeout) && rawTimeout >= 1000) ? Math.min(300000, Math.round(rawTimeout)) : 0;
+  const rawInFlight = Number(merged.max_in_flight);
+  merged.max_in_flight = (Number.isFinite(rawInFlight) && rawInFlight >= 1) ? Math.min(8, Math.floor(rawInFlight)) : 4;
   try {
-    merged.endpoint = validateEndpoint(merged.endpoint);
+    merged.endpoint = validateEndpoint(merged.endpoint, {
+      provider: merged.provider,
+      apiFormat: merged.api_format,
+      allowInsecureHttp: merged.allow_insecure_http,
+    });
   } catch {
     merged.endpoint = base.endpoint;
+    if (merged.provider === 'self_hosted' && isTypesafeHost(new URL(merged.endpoint).hostname)) {
+      merged.provider = 'typesafe';
+      merged.api_format = 'auto';
+    }
   }
   merged.watch_interval_minutes = Math.max(1, Math.min(60, Number(merged.watch_interval_minutes) || 5));
   merged.wait_debounce_sec = Math.max(1, Math.min(60, Number(merged.wait_debounce_sec) || 7));
@@ -596,7 +768,12 @@ export function normalizeConfig(raw = {}) {
   merged.auto_stop_idle_minutes = Math.max(5, Math.min(720, Number(merged.auto_stop_idle_minutes) || 30));
   merged.auto_stop_completed_idle_minutes = Math.max(1, Math.min(240, Number(merged.auto_stop_completed_idle_minutes) || 15));
   merged.auto_follow_handoffs = merged.auto_follow_handoffs !== false;
-  merged.price_per_million_input_usd = Number(merged.price_per_million_input_usd) > 0 ? Number(merged.price_per_million_input_usd) : 0.042;
+  const rawRate = raw.price_per_million_input_usd;
+  if (rawRate !== undefined && rawRate !== null && rawRate !== '' && Number.isFinite(Number(rawRate)) && Number(rawRate) >= 0) {
+    merged.price_per_million_input_usd = Number(rawRate);
+  } else {
+    merged.price_per_million_input_usd = merged.provider === 'self_hosted' ? 0 : DEFAULT_TYPESAFE_RATE_USD;
+  }
   merged.daily_spend_warning_usd = Math.max(0.01, Number(merged.daily_spend_warning_usd) || 1.0);
   merged.monthly_spend_warning_usd = Math.max(0.05, Number(merged.monthly_spend_warning_usd) || 10.0);
   merged.mode = ['monitor', 'nudge', 'strict'].includes(merged.mode) ? merged.mode : 'monitor';
@@ -728,14 +905,145 @@ export function applyConfigChange(key, rawValue) {
       summary: `JEV Spend Setting set to ${est.label} (${est.checks} checks · est. ${est.perTurnLabel} · ${est.runRangeLabel}${est.level === 'off' ? ' — zero outbound JEV API calls' : ''}) and saved for current and future watcher sessions.`,
     };
   }
+  if (k === 'provider' || k === 'backend' || k === 'jev_provider') {
+    const parsed = parseProvider(val);
+    if (!parsed) {
+      throw new Error(`Unknown provider "${val}". Choose one of: typesafe (default online JEV), self_hosted.`);
+    }
+    cfg.provider = parsed;
+    if (parsed === 'typesafe') {
+      cfg.endpoint = DEFAULT_TYPESAFE_ENDPOINT;
+      cfg.api_format = 'auto';
+      if (!/^jev-/i.test(String(cfg.model || ''))) cfg.model = DEFAULT_TYPESAFE_MODEL;
+      if (Number(cfg.price_per_million_input_usd) === 0) cfg.price_per_million_input_usd = DEFAULT_TYPESAFE_RATE_USD;
+      const saved = saveConfig(cfg);
+      return {
+        config: saved,
+        summary: `Provider restored to default online TypeSafe Cloud JEV (${saved.endpoint}, model: ${saved.model}, rate: $${saved.price_per_million_input_usd}/1M).`,
+      };
+    }
+    if (Math.abs(Number(cfg.price_per_million_input_usd) - DEFAULT_TYPESAFE_RATE_USD) < 1e-9) {
+      cfg.price_per_million_input_usd = 0;
+    }
+    const saved = saveConfig(cfg);
+    const notes = [];
+    if (isTypesafeHost(new URL(saved.endpoint).hostname)) {
+      notes.push('Next: run "--config set endpoint http://localhost:11435/v1/systemone" (or "/v1/decisions").');
+    }
+    if (/^jev-/i.test(String(saved.model || ''))) {
+      notes.push(`Model is still "${saved.model}" — run "--config set model <your-model>" if your server hosts another model.`);
+    }
+    return {
+      config: saved,
+      summary: `Provider set to "self_hosted" (format: ${saved.api_format}, rate: $${saved.price_per_million_input_usd}/1M; TYPESAFE_API_KEY is never sent to self-hosted endpoints).${notes.length ? ' ' + notes.join(' ') : ''}`,
+    };
+  }
+  if (k === 'self_hosted' || k === 'self_hosted_endpoint' || k === 'custom_endpoint') {
+    const low = val.toLowerCase();
+    if (!val || ['off', 'disable', 'disabled', 'typesafe', 'cloud', 'default', 'reset'].includes(low)) {
+      return applyConfigChange('provider', 'typesafe');
+    }
+    const validated = validateEndpoint(val, {
+      provider: 'self_hosted',
+      apiFormat: cfg.api_format,
+      allowInsecureHttp: cfg.allow_insecure_http,
+    });
+    if (isTypesafeHost(new URL(validated).hostname)) {
+      return applyConfigChange('provider', 'typesafe');
+    }
+    cfg.provider = 'self_hosted';
+    cfg.endpoint = validated;
+    if (Math.abs(Number(cfg.price_per_million_input_usd) - DEFAULT_TYPESAFE_RATE_USD) < 1e-9) {
+      cfg.price_per_million_input_usd = 0;
+    }
+    const saved = saveConfig(cfg);
+    const modelHint = /^jev-/i.test(String(saved.model || ''))
+      ? ` Note: model is currently "${saved.model}" — if your self-hosted engine serves another model (e.g. winnow:e4b, nimble, convaiinnovations/laya, gpt-6-luna), run "--config set model <name>".`
+      : '';
+    return {
+      config: saved,
+      summary: `Self-hosted backend enabled at "${saved.endpoint}" (format: ${saved.api_format}, rate: $${saved.price_per_million_input_usd}/1M; TYPESAFE_API_KEY is isolated and never sent here). Run "--status --probe" to verify.${modelHint}`,
+    };
+  }
+  if (k === 'api_format' || k === 'wire_format' || k === 'protocol' || k === 'endpoint_format') {
+    const parsed = parseApiFormat(val);
+    if (!parsed) {
+      throw new Error(`Unknown api_format "${val}". Choose one of: auto (default), systemone (/v1/systemone), decisions (/v1/decisions).`);
+    }
+    if (cfg.provider === 'typesafe' && parsed === 'decisions') {
+      throw new Error('api_format "decisions" requires provider "self_hosted". Run "--config set self_hosted <url>" first (TypeSafe Cloud always uses /v1/systemone).');
+    }
+    cfg.api_format = parsed;
+    return {
+      config: saveConfig(cfg),
+      summary: `Decision API wire format set to "${parsed}" (${parsed === 'auto' ? 'auto-detects /v1/systemone vs /v1/decisions with 1-shot schema negotiation' : parsed === 'systemone' ? 'TypeSafe System One wire contract' : 'OpenAI / Gateway /v1/decisions wire contract'}).`,
+    };
+  }
+  if (k === 'self_hosted_api_key_env' || k === 'api_key_env' || k === 'auth_env') {
+    const low = val.toLowerCase();
+    if (!val || ['none', 'clear', 'off', 'default'].includes(low)) {
+      cfg.self_hosted_api_key_env = '';
+      return { config: saveConfig(cfg), summary: 'Cleared self_hosted_api_key_env (self-hosted calls will check SLOPGAP_SELF_HOSTED_API_KEY or omit Authorization header).' };
+    }
+    if (!/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(val) || /^(?:sk-|ts_live_|ts_test_|hf_|ghp_|AKIA)/i.test(val)) {
+      throw new Error('self_hosted_api_key_env must be an environment variable NAME (e.g. OLLAYA_API_KEY or LITELLM_API_KEY), NEVER a raw API key value.');
+    }
+    cfg.self_hosted_api_key_env = val;
+    return { config: saveConfig(cfg), summary: `Self-hosted auth token env var set to "${val}" (value is read from environment at runtime, never stored in config.json).` };
+  }
+  if (k === 'allow_insecure_http') {
+    cfg.allow_insecure_http = parseBool(val);
+    return {
+      config: saveConfig(cfg),
+      summary: `allow_insecure_http set to ${cfg.allow_insecure_http} (${cfg.allow_insecure_http ? 'allows plaintext http:// to non-LAN self-hosted domains — use with caution' : 'requires HTTPS for public self-hosted domains; localhost/LAN http:// remains allowed'}).`,
+    };
+  }
+  if (k === 'max_questions_per_call' || k === 'max_questions') {
+    const n = Number(val);
+    if (!Number.isFinite(n) || n < 0 || n > 256) {
+      throw new Error('max_questions_per_call must be 0 (unlimited) or between 1 and 256 (e.g. 64 for Ollama).');
+    }
+    cfg.max_questions_per_call = Math.floor(n);
+    return {
+      config: saveConfig(cfg),
+      summary: cfg.max_questions_per_call === 0
+        ? 'max_questions_per_call set to 0 (unlimited per request; auto-chunks only if a self-hosted server rejects batch size).'
+        : `max_questions_per_call set to ${cfg.max_questions_per_call} (larger question batches split and merge transparently).`,
+    };
+  }
+  if (k === 'request_timeout_ms' || k === 'timeout_ms') {
+    const n = Number(val);
+    if (!Number.isFinite(n) || (n !== 0 && (n < 1000 || n > 300000))) {
+      throw new Error('request_timeout_ms must be 0 (smart default: 20s cloud / 60s self-hosted) or between 1000 and 300000 ms.');
+    }
+    cfg.request_timeout_ms = Math.round(n);
+    return {
+      config: saveConfig(cfg),
+      summary: cfg.request_timeout_ms === 0
+        ? 'request_timeout_ms set to 0 (smart default: 20,000ms TypeSafe cloud / 60,000ms self-hosted).'
+        : `request_timeout_ms set to ${cfg.request_timeout_ms}ms.`,
+    };
+  }
+  if (k === 'max_in_flight' || k === 'concurrency') {
+    const n = Number(val);
+    if (!Number.isFinite(n) || n < 1 || n > 8) {
+      throw new Error('max_in_flight must be between 1 and 8 (default 4).');
+    }
+    cfg.max_in_flight = Math.floor(n);
+    return { config: saveConfig(cfg), summary: `max_in_flight parallel request cap set to ${cfg.max_in_flight}.` };
+  }
   if (k === 'model') {
-    if (!val) throw new Error('Model cannot be empty (e.g. jev-1.14.0, jev-1.13.0, jev-latest).');
+    if (!val) throw new Error('Model cannot be empty (e.g. jev-1.14.0, winnow:e4b, nimble, convaiinnovations/laya, gpt-6-luna).');
     cfg.model = val;
-    return { config: saveConfig(cfg), summary: `Pinned JEV model set to "${val}".` };
+    return { config: saveConfig(cfg), summary: `Pinned decision model set to "${val}".` };
   }
   if (k === 'endpoint') {
-    cfg.endpoint = validateEndpoint(val);
-    return { config: saveConfig(cfg), summary: `Endpoint set to "${cfg.endpoint}".` };
+    cfg.endpoint = validateEndpoint(val, {
+      provider: cfg.provider,
+      apiFormat: cfg.api_format,
+      allowInsecureHttp: cfg.allow_insecure_http,
+    });
+    return { config: saveConfig(cfg), summary: `Endpoint set to "${cfg.endpoint}" (provider: ${cfg.provider}, format: ${cfg.api_format}).` };
   }
   if (k === 'watch_interval_minutes' || k === 'interval') {
     const n = Number(val);
@@ -856,9 +1164,9 @@ export function applyConfigChange(key, rawValue) {
   }
   if (k === 'price_per_million_input_usd') {
     const n = Number(val);
-    if (!Number.isFinite(n) || n <= 0) throw new Error('price_per_million_input_usd must be a positive number.');
+    if (!Number.isFinite(n) || n < 0) throw new Error('price_per_million_input_usd must be 0 or a positive number.');
     cfg.price_per_million_input_usd = n;
-    return { config: saveConfig(cfg), summary: `Spend rate set to $${n.toFixed(4)} / 1M input tokens.` };
+    return { config: saveConfig(cfg), summary: `Spend rate set to $${n.toFixed(4)} / 1M input tokens${n === 0 ? ' (free / self-hosted)' : ''}.` };
   }
   if (k === 'pretool_mode') {
     if (!['ask', 'deny'].includes(val)) throw new Error('pretool_mode must be "ask" or "deny".');
@@ -930,7 +1238,7 @@ export function applyConfigChange(key, rawValue) {
   }
 
   throw new Error(
-    `Unknown setting "${k}". Try: mode, worker_correction_mode, preset, jev_spend_level, model, watch_interval_minutes, wait_quiet_max_sec, quiet_minutes, watch_cap_hours, auto_stop_idle_minutes, auto_stop_completed_idle_minutes, auto_follow_handoffs, auto_rename_watcher, question_blocker, finish_nudge, require_proposed_tag, require_explicit_go, card_style, emojis, show_review_cards, daily_spend_warning_usd, monthly_spend_warning_usd, pretool_mode, checks.<domain>, thresholds.<key>, allowances.add, allowances.clear, reset.`
+    `Unknown setting "${k}". Try: mode, worker_correction_mode, preset, jev_spend_level, provider, self_hosted, endpoint, api_format, model, self_hosted_api_key_env, max_questions_per_call, request_timeout_ms, max_in_flight, allow_insecure_http, price_per_million_input_usd, watch_interval_minutes, wait_quiet_max_sec, quiet_minutes, watch_cap_hours, auto_stop_idle_minutes, auto_stop_completed_idle_minutes, auto_follow_handoffs, auto_rename_watcher, question_blocker, finish_nudge, require_proposed_tag, require_explicit_go, card_style, emojis, show_review_cards, daily_spend_warning_usd, monthly_spend_warning_usd, pretool_mode, checks.<domain>, thresholds.<key>, allowances.add, allowances.clear, reset.`
   );
 }
 

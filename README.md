@@ -170,10 +170,10 @@ PDF is in [`docs/SLOPGAP_PRODUCT_CARD.pdf`](docs/SLOPGAP_PRODUCT_CARD.pdf):
 
 ## Cost & Privacy
 
-- **Cheap:** TypeSafe JEV is `$0.042` per 1M input tokens (output is free): **~$0.001/turn**, **~$0.01/hr**, **~$0.08/day**, or **$0 offline if you use your own decision model, or if you have infinite $ have haiku do every JEV question lol** (`--dry-run`).
+- **Cheap:** TypeSafe JEV is `$0.042` per 1M input tokens (output is free): **~$0.001/turn**, **~$0.01/hr**, **~$0.08/day**, or **$0 offline (`--dry-run` / `JEV OFF`) or with a self-hosted `/v1/systemone` or `/v1/decisions` server** (power users can configure Ollaya, Ollama 0.35+, `sys1`, vLLM, LiteLLM, or Bifrost in `/slopgap settings`; normal online TypeSafe JEV stays the default).
 - **Clean:** Zero tracking, zero `npm` deps, zero file deletes in `slopgap_poll.mjs`, `PreToolUse` hooks OFF by default (live nudges on confirmed drift can be switched to log-only anytime with `SLOPGAP_LOG`).
 - **Local secret scrub:** [`slopgap_redact.mjs`](slopgap/skill/scripts/slopgap_redact.mjs) strips API keys, tokens, and `.env` values on your PC before redacted snippets go to HTTPS `api.typesafe.ai` ([TypeSafe privacy policy](https://typesafe.ai/legal/privacy-policy)).
-- **Self-test:** `node slopgap/skill/scripts/slopgap_test.mjs --offline` (138 offline checks, 0 network calls).
+- **Self-test:** `node slopgap/skill/scripts/slopgap_test.mjs --offline` (146 offline checks, 0 external network calls).
 
 ## JEV AND DATA COLLECTION:
 

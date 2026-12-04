@@ -200,7 +200,7 @@ function readJsonBody(req) {
 
 function buildStateSnapshot() {
   const cfg = loadConfig();
-  const keyInfo = getApiKeyStatus();
+  const keyInfo = getApiKeyStatus({ forProvider: 'typesafe' });
   const targets = getHarnessTargets().map((t) => ({
     id: t.id,
     label: t.label,
@@ -212,6 +212,8 @@ function buildStateSnapshot() {
     platform: process.platform,
     nodeVersion: process.version,
     skillSourceReady: fs.existsSync(path.join(SOURCE_SKILL_DIR, 'SKILL.md')),
+    provider: cfg.provider || 'typesafe',
+    endpoint: cfg.endpoint,
     preset: cfg.preset,
     jevSpendLevel: normalizeJevSpendLevel(cfg.jev_spend_level),
     jevSpendEstimate: estimateJevSpendUsd(cfg),
@@ -827,7 +829,8 @@ function buildHtmlPage({ token, initialTab = 'install' }) {
         <a class="btn-link mono" href="https://console.typesafe.ai" target="_blank" rel="noopener noreferrer">Open console.typesafe.ai &#8599;</a>
       </div>
       <div class="privacy-note">
-        <strong>Want to try offline first?</strong> Skip straight to Page 4. You can run <code>/slopgap audit latest --dry-run</code> with zero API key and zero network traffic.
+        <strong>Want to try offline first?</strong> Skip straight to Page 4. You can run <code>/slopgap audit latest --dry-run</code> with zero API key and zero network traffic.<br />
+        <strong>Power users (self-hosted):</strong> Normal online TypeSafe JEV is the default. To point at your own self-hosted <code>/v1/systemone</code> or <code>/v1/decisions</code> engine (Ollaya, Ollama, sys1, vLLM, LiteLLM, Bifrost), configure it anytime in <code>/slopgap settings</code>.
       </div>
     </div>
 

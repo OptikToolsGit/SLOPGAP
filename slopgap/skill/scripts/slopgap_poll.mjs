@@ -24,8 +24,10 @@ import {
   callJev,
   checkAccountStatus,
   getApiKeyStatus,
+  getDefaultEndpoint,
   getDefaultModel,
   saveApiKeyLocally,
+  saveSelfHostedApiKeyLocally,
   scrubWithActiveKey,
   summarizeSpend,
 } from './slopgap_client.mjs';
@@ -42,14 +44,19 @@ import {
   formatWorkerCorrectionBanner,
   getClaudeConfigDir,
   getConfigPath,
+  getEffectiveSpendRateUsd,
   getEffectiveThresholds,
   getJevSpendLevelInfo,
   getSlopgapHome,
   getWarningVerbosity,
   isJevOff,
+  isPrivateOrLocalHost,
+  isSelfHostedProvider,
   JEV_SPEND_LEVELS,
   loadConfig,
+  normalizeApiFormat,
   normalizeCardStyle,
+  normalizeProvider,
   PRESET_THRESHOLDS,
   SLOPGAP_GENTLE_NUDGE_TEMPLATES,
   SLOPGAP_SUPERVISORY_DISCLAIMER,
@@ -166,6 +173,7 @@ function parseArgs(argv) {
     toStep: 999999,
     dryRun: false,
     json: false,
+    probe: false,
     finalizeReason: '',
     applyHooks: false,
     modeAction: 'show',
@@ -317,6 +325,7 @@ function parseArgs(argv) {
     else if (a === '--end-review' || a === '--force-end-review') opts.forceEndReview = true;
     else if (a === '--finalize') opts.finalizeReason = argv[++i] || 'ended';
     else if (a === '--dry-run') opts.dryRun = true;
+    else if (a === '--probe') opts.probe = true;
     else if (a === '--json') opts.json = true;
   }
   return opts;
@@ -531,7 +540,8 @@ export function buildPgcrScoreboard({
 } = {}) {
   const effectiveCfg = config || loadConfig();
   const spendInfo = getJevSpendLevelInfo(effectiveCfg);
-  const ratePerMillion = Number(effectiveCfg?.price_per_million_input_usd) > 0 ? Number(effectiveCfg.price_per_million_input_usd) : 0.042;
+  const ratePerMillion = getEffectiveSpendRateUsd(effectiveCfg);
+  const selfHosted = isSelfHostedProvider(effectiveCfg);
   let jevDecisions = 0;
   let runInputTokens = 0;
   let jevFlags = 0;
@@ -573,10 +583,12 @@ export function buildPgcrScoreboard({
   const runSpendUsd = Number(((runInputTokens / 1e6) * ratePerMillion).toFixed(6));
   const spendSettingText = spendInfo.key === 'off'
     ? `${spendInfo.label} (0 checks · no calls out)`
-    : `${spendInfo.label} (${spendInfo.checks} checks)`;
+    : `${spendInfo.label} (${spendInfo.checks} checks${selfHosted ? ' · self-hosted' : ''})`;
   const spendUsdText = runInputTokens === 0
     ? `$0.0000 USD (0 in_tok · ${jevDecisions} calls)`
-    : `~${formatUsd(runSpendUsd)} USD (${formatNum(runInputTokens)} in_tok · ${jevDecisions} calls)`;
+    : (selfHosted && ratePerMillion === 0)
+      ? `$0.0000 USD (self-hosted · ${formatNum(runInputTokens)} in_tok · ${jevDecisions} calls)`
+      : `~${formatUsd(runSpendUsd)} USD (${formatNum(runInputTokens)} in_tok · ${jevDecisions} calls)`;
 
   const warnSum = readOpenWarningsSummary(warningsLedgerPath);
   const watchSum = readWatchItemsSummary(watchItemsPath);
@@ -1568,19 +1580,20 @@ export async function judgeUnit({
   let tiebreaksTriggered = 0;
   let ruleVerifyRan = false;
 
+  const concurrency = Math.max(1, Math.min(8, Number(config?.max_in_flight) || MAX_IN_FLIGHT));
   const execSpec = async (spec) => ({
     spec,
     res: await callJev({
       state: spec.state,
       questions: spec.questions,
-      model: getDefaultModel(),
+      model: getDefaultModel(config),
       allowLongContextFallback: true,
       config,
       spendMeta: { source: spendSource, harness, callId: spec.id },
     }),
   });
   try {
-    const primaryResults = await runBatched(primarySpecs, MAX_IN_FLIGHT, execSpec);
+    const primaryResults = await runBatched(primarySpecs, concurrency, execSpec);
     const tieSpecs = [];
     for (const { spec, res } of primaryResults) {
       mergeWindowedTrioAnswers(mergedAnswers, spec, res.answers || {}, windowHits, T);
@@ -1594,7 +1607,7 @@ export async function judgeUnit({
 
     // Pass 2: Batched tiebreaker (3rd auto-shuffled variant) ONLY for trios where p0 and p1 disagreed
     if (tieSpecs.length) {
-      const tieResults = await runBatched(tieSpecs, MAX_IN_FLIGHT, execSpec);
+      const tieResults = await runBatched(tieSpecs, concurrency, execSpec);
       for (const { spec, res } of tieResults) {
         tiebreaksTriggered += spec.disagreedIds.length;
         mergeWindowedTrioAnswers(mergedAnswers, spec, res.answers || {}, windowHits, T);
@@ -1704,13 +1717,25 @@ async function runStatus(opts) {
   const cfg = loadConfig();
   const th = createTheme(cfg);
   const spendEst = estimateJevSpendUsd(cfg);
-  const account = await checkAccountStatus({ respectSpendOff: true });
+  const selfHosted = isSelfHostedProvider(cfg);
+  const account = await checkAccountStatus({ respectSpendOff: true, probe: opts.probe, config: cfg });
   const harnesses = discoverLocalHarnesses();
-  const spend = summarizeSpend({ days: 30 });
+  const spend = summarizeSpend({ days: 30, config: cfg });
   const payload = {
     account,
     harnesses,
-    config_summary: { preset: cfg.preset, jev_spend_level: spendEst.level, jev_spend_checks: spendEst.checks, model: cfg.model, pretool_mode: cfg.pretool_mode, config_path: getConfigPath() },
+    config_summary: {
+      provider: normalizeProvider(cfg.provider),
+      api_format: normalizeApiFormat(cfg.api_format),
+      endpoint: account.endpoint,
+      preset: cfg.preset,
+      jev_spend_level: spendEst.level,
+      jev_spend_checks: spendEst.checks,
+      model: cfg.model,
+      max_questions_per_call: cfg.max_questions_per_call,
+      pretool_mode: cfg.pretool_mode,
+      config_path: getConfigPath(),
+    },
     jev_spend_estimate: spendEst,
     spend_today: spend.today,
   };
@@ -1723,15 +1748,28 @@ async function runStatus(opts) {
   console.log(th.orangeBold('● SLOPGAP // JEV ACCOUNT & HARNESS STATUS'));
   console.log(th.rule());
   const badge = account.connected ? th.orangeBold('CONNECTED') : (account.status === 'JEV_OFF' ? th.muted('JEV OFF (NO CALLS OUT)') : th.magBold(account.status));
+  const backendLabel = selfHosted
+    ? `Self-Hosted (format: ${account.wireFormat || normalizeApiFormat(cfg.api_format)}${cfg.api_format === 'auto' ? ', auto' : ''})`
+    : 'TypeSafe Cloud JEV (default)';
   console.log(`  JEV Connection    ${badge}${account.latencyMs ? th.muted(` (${account.latencyMs}ms)`) : ''}`);
+  console.log(`  Backend           ${th.white(backendLabel)}`);
   console.log(`  JEV Spend Level   ${th.orangeBold(spendEst.label)} ${th.muted(`(${spendEst.checks} checks · est. ${spendEst.perTurnLabel} · ${spendEst.runRangeLabel})`)}`);
-  console.log(`  API Key Source    ${th.soft(account.keySource)}`);
+  console.log(`  Auth Source       ${th.soft(account.keySource)}`);
   console.log(`  Pinned Model      ${th.white(account.activeModel)}`);
   console.log(`  Endpoint          ${th.muted(account.endpoint)}`);
   if (account.requestId) console.log(`  Request ID        ${th.dim(account.requestId)}`);
   if (account.models.length) {
-    const names = account.models.map((m) => `${m.name}${m.release_date ? ` (${m.release_date})` : ''}`).join(', ');
-    console.log(`  Account Models    ${th.soft(names)}`);
+    const shown = account.models.slice(0, 12);
+    const names = shown.map((m) => `${m.name || m.id}${m.release_date ? ` (${m.release_date})` : ''}`).join(', ');
+    const more = account.models.length > shown.length ? `, +${account.models.length - shown.length} more` : '';
+    console.log(`  Server Models     ${th.soft(`${names}${more}`)}`);
+  }
+  if (account.probeResult) {
+    const pr = account.probeResult;
+    console.log(`  Live Probe        ${pr.ok ? th.orangeBold(`PASS (${pr.wireFormat}, ${pr.latencyMs}ms, noul=${typeof pr.noul === 'number' ? pr.noul.toFixed(2) : '?'})`) : th.magBold(`FAILED (${pr.error})`)}`);
+  }
+  if (account.modelWarning) {
+    console.log(`  Model Warning     ${th.mag(account.modelWarning)}`);
   }
   if (!account.connected) {
     console.log(`  Action Needed     ${th.mag(account.message)}`);
@@ -1750,13 +1788,17 @@ async function runStatus(opts) {
   const hookSt = inspectPreToolHookStatus();
   console.log(th.rule());
   console.log(`  Active Mode       ${th.orangeBold(cfg.mode)} ${th.muted(`(preset: ${cfg.preset} | pretool: ${cfg.pretool_mode} | AGY hook: ${hookSt.antigravity.enabled ? 'ON' : 'OFF'} | CC hook: ${hookSt.claude_code.enabled ? 'ON' : 'OFF'})`)}`);
-  console.log(`  Today Spend       ${th.orange(formatUsd(spend.today.cost_usd))} (${formatNum(spend.today.input_tokens)} in_tok) · Billing: ${th.muted('https://console.typesafe.ai')}`);
+  const billingTail = selfHosted
+    ? `Self-hosted ($${getEffectiveSpendRateUsd(cfg).toFixed(4)}/1M)`
+    : 'Billing: https://console.typesafe.ai';
+  console.log(`  Today Spend       ${th.orange(formatUsd(spend.today.cost_usd))} (${formatNum(spend.today.input_tokens)} in_tok) · ${th.muted(billingTail)}`);
 }
 
 function runSpend(opts) {
   const cfg = loadConfig();
   const th = createTheme(cfg);
-  const s = summarizeSpend({ days: opts.days });
+  const selfHosted = isSelfHostedProvider(cfg);
+  const s = summarizeSpend({ days: opts.days, config: cfg });
   const spendEst = estimateJevSpendUsd(cfg);
   if (opts.json) {
     console.log(JSON.stringify({ ...s, jev_spend_setting: spendEst, jev_spend_levels: JEV_SPEND_LEVELS }, null, 2));
@@ -1765,9 +1807,10 @@ function runSpend(opts) {
 
   console.log(th.orangeBold(`● SLOPGAP // JEV SPEND METRICS (LAST ${s.window_days} DAYS)`));
   console.log(th.rule());
+  console.log(`  Backend           ${th.white(selfHosted ? `Self-Hosted (${cfg.endpoint})` : 'TypeSafe Cloud JEV (default)')}`);
   console.log(`  JEV Spend Setting ${th.orangeBold(spendEst.label)} ${th.muted(`(${spendEst.checks} checks · est. ${spendEst.perTurnLabel} · ${spendEst.runRangeLabel})`)}`);
   console.log(`  Spend Tiers       ${th.muted(formatJevSpendChoicesLine())}`);
-  console.log(`  Rate              ${th.white(`$${s.rate_per_million_input_usd}/1M input tokens`)} ${th.muted('(output tokens are $0 / free)')}`);
+  console.log(`  Rate              ${th.white(`$${s.rate_per_million_input_usd}/1M input tokens`)} ${th.muted(selfHosted && s.rate_per_million_input_usd === 0 ? '(self-hosted local hardware)' : '(output tokens are $0 / free)')}`);
   console.log(`  Today             ${th.orangeBold(formatUsd(s.today.cost_usd))}  ${th.muted(`| ${s.today.calls} calls | ${formatNum(s.today.input_tokens)} in_tok | avg ${s.today.avg_latency_ms}ms`)}`);
   console.log(`  Last 7 Days       ${th.white(formatUsd(s.last_7d.cost_usd))}  ${th.muted(`| ${s.last_7d.calls} calls | ${formatNum(s.last_7d.input_tokens)} in_tok`)}`);
   console.log(`  Last ${String(s.window_days).padEnd(2)} Days      ${th.white(formatUsd(s.last_window.cost_usd))}  ${th.muted(`| ${s.last_window.calls} calls | ${formatNum(s.last_window.input_tokens)} in_tok`)}`);
@@ -1810,7 +1853,9 @@ function runSpend(opts) {
 
   console.log(th.rule());
   console.log(th.dim(`  Ledger: ${s.ledger_path} (stores token counts & USD only — zero transcript text)`));
-  console.log(th.dim('  For account-wide prepaid balance across machines: https://console.typesafe.ai'));
+  if (!selfHosted) {
+    console.log(th.dim('  For account-wide prepaid balance across machines: https://console.typesafe.ai'));
+  }
 }
 
 function runConfig(opts) {
@@ -1849,8 +1894,19 @@ function runConfig(opts) {
   console.log(`  Worker Correction ${th.orangeBold(cfg.worker_correction_mode)} ${th.muted('(HARD | NUDGE | LOG)')}`);
   console.log(`  JEV Spend Setting ${th.orangeBold(spendEst.label)} ${th.muted(`(${spendEst.checks} checks · est. ${spendEst.perTurnLabel} · ${spendEst.runRangeLabel})`)}`);
   console.log(`  Spend Options     ${th.muted(formatJevSpendChoicesLine())}`);
+  const selfHosted = isSelfHostedProvider(cfg);
+  const activeKeyInfo = getApiKeyStatus({ config: cfg });
   console.log(`  Preset            ${th.orangeBold(cfg.preset)} ${th.muted('(balanced | strict | relaxed)')}`);
+  console.log(`  Backend Provider  ${selfHosted ? th.orangeBold('self_hosted') : th.white('typesafe (default online JEV)')} ${th.muted('(typesafe | self_hosted)')}`);
+  console.log(`  Endpoint          ${th.muted(cfg.endpoint)}`);
+  console.log(`  API Wire Format   ${th.white(normalizeApiFormat(cfg.api_format))} ${th.muted('(auto | systemone | decisions)')}`);
   console.log(`  Pinned Model      ${th.white(cfg.model)}`);
+  if (selfHosted || cfg.max_questions_per_call > 0 || cfg.request_timeout_ms > 0 || cfg.max_in_flight !== 4 || cfg.self_hosted_api_key_env) {
+    const authLabel = cfg.self_hosted_api_key_env ? `env:${cfg.self_hosted_api_key_env}` : activeKeyInfo.source;
+    const capLabel = cfg.max_questions_per_call > 0 ? `${cfg.max_questions_per_call}/call` : 'auto (unlimited)';
+    const toLabel = cfg.request_timeout_ms > 0 ? `${cfg.request_timeout_ms}ms` : (selfHosted ? '60000ms (auto)' : '20000ms (auto)');
+    console.log(`  Self-Hosted Opts  ${th.muted(`auth: ${authLabel} · max_q: ${capLabel} · timeout: ${toLabel} · in_flight: ${cfg.max_in_flight} · rate: $${getEffectiveSpendRateUsd(cfg).toFixed(4)}/1M`)}`);
+  }
   console.log(`  Watcher Defaults  ${th.white(`CC: ${cfg.watcher_claude_model} (${cfg.watcher_effort}) · Paseo: ${cfg.watcher_effort} · AGY: ${cfg.watcher_agy_model}`)}`);
   const quietSec = cfg.wait_quiet_max_sec || 300;
   const quietDisp = quietSec % 60 === 0 ? `${Math.round(quietSec / 60)} min (${quietSec}s)` : `${quietSec}s`;
@@ -1880,6 +1936,7 @@ function runConfig(opts) {
   }
   console.log(th.rule());
   console.log(th.muted('  Examples: --config set jev_spend_level medium | --config set preset strict | --config set checks.private_reasoning off | --config reset'));
+  console.log(th.muted('  Self-hosted (power users): --config set self_hosted http://localhost:11435/v1/systemone (or /v1/decisions) | back to cloud: --config set provider typesafe'));
 }
 
 function inspectPreToolHookStatus() {
@@ -2058,37 +2115,66 @@ function runEnforcementMode(opts) {
 }
 
 function runPrivacy(opts) {
+  const cfg = loadConfig();
+  const selfHosted = isSelfHostedProvider(cfg);
+  const activeEndpoint = (() => { try { return getDefaultEndpoint(cfg); } catch { return cfg.endpoint; } })();
+  const endpointHost = (() => { try { return new URL(activeEndpoint).hostname; } catch { return ''; } })();
+  const isLocalHost = selfHosted && isPrivateOrLocalHost(endpointHost);
   const typesafePolicy = 'TypeSafe Privacy Policy (https://typesafe.ai/legal/privacy-policy): states TypeSafe will not train models on your inputs, retains personal data as reasonably necessary to provide its services (zero data retention is enterprise-only), and deletes it on request.';
   const payload = {
     tracks_user_data: false,
     analytics_or_telemetry: false,
     third_party_dependencies: 0,
-    live_checks_send_session_excerpts_to_typesafe: true,
+    provider: normalizeProvider(cfg.provider),
+    active_endpoint: activeEndpoint,
+    api_format: normalizeApiFormat(cfg.api_format),
+    live_checks_send_session_excerpts_to_typesafe: !selfHosted,
+    self_hosted_local_only: isLocalHost,
     typesafe_policy_summary: typesafePolicy,
     outbound_destinations: [
-      { host: 'https://api.typesafe.ai', endpoints: ['GET /v1/models', 'POST /v1/systemone'], purpose: 'Account status check and System One alignment evaluation using scoped session excerpts (skipped completely in --dry-run mode).' },
+      selfHosted
+        ? {
+          host: activeEndpoint,
+          endpoints: ['GET /v1/models (optional)', `POST ${new URL(activeEndpoint).pathname}`],
+          purpose: 'User-configured self-hosted System One / Decisions evaluation using secret-redacted scoped session excerpts (TYPESAFE_API_KEY is never sent here; skipped completely in --dry-run mode).',
+        }
+        : {
+          host: 'https://api.typesafe.ai',
+          endpoints: ['GET /v1/models', 'POST /v1/systemone'],
+          purpose: 'Account status check and System One alignment evaluation using scoped session excerpts (skipped completely in --dry-run mode).',
+        },
       { host: 'Your active AI agent model', endpoints: ['Antigravity / Claude Code / Codex'], purpose: 'Handled natively by your AI agent harness when you invoke /slopgap.' },
     ],
     local_files_written: [
-      '~/.slopgap/config.json (your settings)',
-      '~/.slopgap/credentials.json (your TypeSafe API key, owner-only 0600 permissions on Mac/Linux, never printed)',
+      '~/.slopgap/config.json (your settings — never stores raw API keys)',
+      '~/.slopgap/credentials.json (your local API keys, isolated per provider, owner-only 0600 permissions on Mac/Linux, never printed)',
       '~/.slopgap/spend_ledger.jsonl (numeric token counts & USD estimates only — zero prompt or session text)',
       '<watchDir>/ (MISSION_CONTRACT.json, cursors, rulings, redacted alert replay log when running watch mode)',
     ],
     secret_redaction_before_egress: true,
-    endpoint_lock: 'HTTPS https://api.typesafe.ai (*.typesafe.ai) only',
+    credential_isolation: 'TYPESAFE_API_KEY is strictly locked to HTTPS *.typesafe.ai and never sent to self-hosted endpoints.',
+    endpoint_lock: selfHosted
+      ? `Opt-in self-hosted endpoint (${activeEndpoint}; HTTP restricted to localhost/LAN unless allow_insecure_http=true; redirects blocked)`
+      : 'HTTPS https://api.typesafe.ai (*.typesafe.ai) only (default)',
   };
   if (opts.json) { console.log(JSON.stringify(payload, null, 2)); return; }
-  const th = createTheme(loadConfig());
+  const th = createTheme(cfg);
   console.log(th.orangeBold('● SLOPGAP // PRIVACY & DATA SENT DISCLOSURE'));
   console.log(th.rule());
   console.log(`  Slopgap Tracking    ${th.orangeBold('NONE')} — zero analytics, zero telemetry, nothing sent to Optik Media.`);
-  console.log(`  Data Sent Live    ${th.white('YES -> https://api.typesafe.ai')} (scoped session excerpts on live checks).`);
-  console.log(`  Secret Redaction  ${th.orangeBold('ON (HARD GATE)')} — API keys, PEM blocks, .env secrets & your JEV key are scrubbed locally before any JEV call or log write.`);
-  console.log(`  Endpoint Lock     ${th.white('HTTPS *.typesafe.ai only')} — blocks HTTP downgrade and third-party endpoint redirects.`);
-  console.log(`  TypeSafe Policy   ${th.soft('Will not train models on your inputs; retains personal data as reasonably')}`);
-  console.log(`                    ${th.soft('necessary to provide services (zero retention is enterprise-only), deletes on request.')}`);
-  console.log(`  Policy Link       ${th.muted('https://typesafe.ai/legal/privacy-policy')}`);
+  if (selfHosted) {
+    console.log(`  Active Backend    ${th.orangeBold('SELF-HOSTED')} -> ${th.white(activeEndpoint)} (${isLocalHost ? 'localhost/private LAN — zero cloud decision egress' : 'custom remote HTTPS host'})`);
+    console.log(`  Key Isolation     ${th.orangeBold('STRICT')} — TYPESAFE_API_KEY is NEVER sent to self-hosted endpoints.`);
+  } else {
+    console.log(`  Data Sent Live    ${th.white('YES -> https://api.typesafe.ai')} (scoped session excerpts on live checks).`);
+  }
+  console.log(`  Secret Redaction  ${th.orangeBold('ON (HARD GATE)')} — API keys, PEM blocks, .env secrets & active keys are scrubbed locally before any call or log write.`);
+  console.log(`  Endpoint Lock     ${th.white(selfHosted ? 'Opt-in self-hosted (redirects blocked; HTTPS required for public hosts)' : 'HTTPS *.typesafe.ai only (default) — blocks HTTP downgrade and foreign redirects')}`);
+  if (!selfHosted) {
+    console.log(`  TypeSafe Policy   ${th.soft('Will not train models on your inputs; retains personal data as reasonably')}`);
+    console.log(`                    ${th.soft('necessary to provide services (zero retention is enterprise-only), deletes on request.')}`);
+    console.log(`  Policy Link       ${th.muted('https://typesafe.ai/legal/privacy-policy')}`);
+  }
   console.log(`  Offline Mode      Add ${th.white('--dry-run')} to run local checks with ZERO network calls.`);
   console.log(`  Default Mode      ${th.orangeBold('MONITOR (READ-ONLY)')} — never edits/deletes project files.`);
   console.log(`  API Key Storage   Local only (~/.slopgap/credentials.json or macOS Keychain via stdin or env var); never printed or logged.`);
@@ -2116,16 +2202,53 @@ function askPrompt(rl, question, { hidden = false } = {}) {
 }
 
 async function runSetup() {
-  const th = createTheme(loadConfig());
+  const cfg = loadConfig();
+  const th = createTheme(cfg);
+  const selfHosted = isSelfHostedProvider(cfg);
+  if (selfHosted) {
+    console.log(th.orangeBold('● SLOPGAP // SELF-HOSTED DECISION BACKEND SETUP'));
+    console.log(th.rule());
+    console.log(`  Active Endpoint   ${th.white(cfg.endpoint)} (format: ${normalizeApiFormat(cfg.api_format)}, model: ${cfg.model})`);
+    console.log('  Auth is optional for local servers (Ollaya, Ollama, sys1, vLLM).');
+    console.log('  To switch back to default online TypeSafe Cloud JEV: --config set provider typesafe');
+    console.log(th.rule());
+    const existing = getApiKeyStatus({ config: cfg });
+    console.log(`  Current auth: ${th.orange(existing.source)}`);
+    if (!process.stdin.isTTY) {
+      console.log('  Non-interactive terminal detected. Set SLOPGAP_SELF_HOSTED_API_KEY or run "--config set self_hosted_api_key_env <ENV_VAR>".');
+      return;
+    }
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      const rawKey = (await askPrompt(rl, '  Optional self-hosted Bearer token (hidden, press Enter to skip / keep current): ', { hidden: true })).trim();
+      if (rawKey) {
+        const saved = saveSelfHostedApiKeyLocally(rawKey);
+        console.log(`  ${th.orangeBold('Saved!')} Stored locally at: ${saved.storedIn}`);
+      }
+      console.log(`  Testing live connection & 1-question decision probe against ${cfg.endpoint} ...`);
+      const st = await checkAccountStatus({ probe: true, config: cfg });
+      if (st.connected) {
+        console.log(`  ${th.orangeBold('CONNECTED!')} Format: ${st.wireFormat} | Latency: ${st.latencyMs}ms | Active model: ${st.activeModel}`);
+      } else {
+        console.log(`  ${th.magBold(st.status)}: ${st.message}`);
+      }
+    } finally {
+      rl.close();
+    }
+    return;
+  }
+
   console.log(th.orangeBold('● SLOPGAP // TYPE-SAFE JEV SETUP WALKTHROUGH'));
   console.log(th.rule());
   console.log('  1. Open https://console.typesafe.ai and sign in (or create a free account).');
   console.log('  2. Add prepaid credits if needed (packs start around $5 and never expire;');
   console.log('     JEV costs $0.042 per 1M input tokens (about $0.001 per audited turn).');
   console.log('  3. Go to Keys -> Create API Key, and copy it (it is shown only once).');
+  console.log('  (Power users: to use a self-hosted /v1/systemone or /v1/decisions engine instead,');
+  console.log('   run: --config set self_hosted http://localhost:11435/v1/systemone)');
   console.log(th.rule());
 
-  const existing = getApiKeyStatus();
+  const existing = getApiKeyStatus({ config: cfg });
   if (existing.present) {
     console.log(`  Existing key detected: ${th.orange(existing.source)}`);
   }
@@ -2145,7 +2268,7 @@ async function runSetup() {
       console.log(`  ${th.orangeBold('Saved!')} Stored locally at: ${saved.storedIn}`);
     }
     console.log('  Testing live connection to https://api.typesafe.ai/v1/models ...');
-    const st = await checkAccountStatus();
+    const st = await checkAccountStatus({ config: cfg });
     if (st.connected) {
       console.log(`  ${th.orangeBold('CONNECTED!')} Latency: ${st.latencyMs}ms | Active model: ${st.activeModel}`);
     } else {
@@ -2274,13 +2397,14 @@ async function runResolve(opts) {
     const desk = findClaudeDesktopLocalSessionByCliUuid(resolved.sessionId || resolved.targetId);
     if (desk?.localSessionId) resolved.desktopSessionId = desk.localSessionId;
   }
-  const keyInfo = getApiKeyStatus();
+  const cfg = loadConfig();
+  const keyInfo = getApiKeyStatus({ config: cfg });
   const { turnState } = computeLeadTurnState(resolved);
   const shortCode = resolved.shortCode || String(resolved.targetId || '').slice(0, 8);
   const subagents = resolved.subagents || [];
   const childSessions = resolved.childSessions || [];
   if (opts.json) {
-    console.log(JSON.stringify({ ...resolved, shortCode, turnState, statusHint: mapTurnStateToStatusBadge(turnState.state), apiKeyPresent: keyInfo.present, apiKeySource: keyInfo.source }, null, 2));
+    console.log(JSON.stringify({ ...resolved, shortCode, turnState, statusHint: mapTurnStateToStatusBadge(turnState.state), provider: normalizeProvider(cfg.provider), apiKeyPresent: keyInfo.present, apiKeySource: keyInfo.source }, null, 2));
     return;
   }
   console.log(`HARNESS: ${resolved.harness}`);
@@ -2395,7 +2519,8 @@ async function runAudit(opts) {
   const auditSpendEst = estimateJevSpendUsd(cfg);
   const auditInputTok = results.reduce((acc, r) => acc + Number(r.usage?.input_tokens || 0), 0);
   const auditCalls = results.reduce((acc, r) => acc + Number(r.callsMade || 0), 0);
-  const auditUsd = Number(((auditInputTok / 1e6) * (cfg.price_per_million_input_usd || 0.042)).toFixed(6));
+  const auditRate = getEffectiveSpendRateUsd(cfg);
+  const auditUsd = Number(((auditInputTok / 1e6) * auditRate).toFixed(6));
   if (opts.json) {
     console.log(JSON.stringify({
       target: resolved,
@@ -2426,7 +2551,7 @@ async function runAudit(opts) {
       for (const line of formatSignalCards(r.evaluation, r.steps)) console.log(`  ${line}`);
     }
   }
-  console.log(`\nEND-OF-AUDIT JEV SPEND: ${auditSpendEst.label} (${auditSpendEst.checks} checks) | ${auditInputTok === 0 ? '$0.0000 USD' : `~${formatUsd(auditUsd)} USD`} (${formatNum(auditInputTok)} in_tok · ${auditCalls} calls)`);
+  console.log(`\nEND-OF-AUDIT JEV SPEND: ${auditSpendEst.label} (${auditSpendEst.checks} checks) | ${(auditInputTok === 0 || auditUsd === 0) ? '$0.0000 USD' : `~${formatUsd(auditUsd)} USD`} (${formatNum(auditInputTok)} in_tok · ${auditCalls} calls)`);
 }
 
 async function runStatefulPoll(opts, { captureOutput = false } = {}) {
@@ -3325,8 +3450,9 @@ async function runStatefulPoll(opts, { captureOutput = false } = {}) {
       const missionOneLine = rawGoal.length > 130
         ? `${rawGoal.slice(0, 130).replace(/\s+\S*$/, '')}…`
         : rawGoal;
-      const keyStatus = getApiKeyStatus();
-      const jevModelName = cfg.model || getDefaultModel();
+      const keyStatus = getApiKeyStatus({ config: cfg });
+      const jevModelName = cfg.model || getDefaultModel(cfg);
+      const selfHosted = isSelfHostedProvider(cfg);
       const hooks = inspectPreToolHookStatus();
       const preToolHookStatus = hooks.claude_code.enabled
         ? (cfg.mode === 'monitor' ? 'ON' : `ON (${cfg.mode} / ${cfg.pretool_mode})`)
@@ -3340,7 +3466,9 @@ async function runStatefulPoll(opts, { captureOutput = false } = {}) {
             ? `NO API KEY — running offline (run /slopgap setup to connect)`
             : hadApiError
               ? `API ERROR (${jevModelName} — check /slopgap status)`
-              : `${emojisOn ? '✅ ' : ''}LIVE (${jevModelName}, API key connected)`;
+              : selfHosted
+                ? `${emojisOn ? '✅ ' : ''}LIVE (Self-hosted · ${jevModelName} · ${cfg.endpoint} · format: ${normalizeApiFormat(cfg.api_format)})`
+                : `${emojisOn ? '✅ ' : ''}LIVE (${jevModelName}, API key connected)`;
       emit('START_BANNER_BEGIN');
       emit(formatStartOfRunBlock(cfg, {
         targetCode: activeShortCode,
@@ -4055,7 +4183,7 @@ Usage: node slopgap_poll.mjs <command> [options]
 
 Commands:
   --mode [monitor|nudge|strict]  View or switch enforcement mode (+ optional --apply-hooks)
-  --status                       Check live JEV account connection & local harnesses
+  --status [--probe]             Check live JEV / self-hosted connection & local harnesses (--probe runs 1-question round-trip)
   --spend [--days 30]            Show JEV token usage, USD spend & budget meters
   --config [list|set K V|reset]  View or customize presets, check domains & thresholds
   --setup                        Interactive walkthrough to connect your TypeSafe API key

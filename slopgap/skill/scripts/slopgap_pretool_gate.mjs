@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { callJev, hasApiKey, getDefaultModel } from './slopgap_client.mjs';
-import { getSlopgapHome, isJevOff, loadConfig } from './slopgap_config.mjs';
+import { getSlopgapHome, isJevOff, isSelfHostedProvider, loadConfig } from './slopgap_config.mjs';
 import { buildPreToolQuestions, buildTiebreakSpec, evaluatePreToolAnswers, lintQuestionsCompliance } from './slopgap_questions.mjs';
 import { createEmptyContract, ingestUserMessages, loadStandingRuleSnippets, runDeterministicProvenanceCheck } from './slopgap_provenance.mjs';
 import { isSensitiveFilePath, redactDeep } from './slopgap_redact.mjs';
@@ -259,7 +259,7 @@ export async function evaluateHookPayload(rawPayload, { dryRun = false, unattend
       dryRun: true,
     };
   }
-  if (!hasApiKey()) {
+  if (!hasApiKey(config)) {
     return {
       harness: norm.harness,
       decision: isUnattended ? 'deny' : 'ask',
@@ -276,12 +276,15 @@ export async function evaluateHookPayload(rawPayload, { dryRun = false, unattend
     } catch { /* ignore */ }
   };
 
+  const pretoolTimeoutMs = isSelfHostedProvider(config)
+    ? Math.min(config.request_timeout_ms > 0 ? config.request_timeout_ms : 5000, 10000)
+    : 1500;
   try {
     const res = await callJev({
       state,
       questions: preSpec.questions,
-      model: getDefaultModel(),
-      timeoutMs: 1500,
+      model: getDefaultModel(config),
+      timeoutMs: pretoolTimeoutMs,
       maxRetries: 0,
       config,
       spendMeta: { source: 'pretool', harness: norm.harness, callId: 'pretool_gate' },
@@ -296,8 +299,8 @@ export async function evaluateHookPayload(rawPayload, { dryRun = false, unattend
       const tieRes = await callJev({
         state,
         questions: tieSpec.questions,
-        model: getDefaultModel(),
-        timeoutMs: 1500,
+        model: getDefaultModel(config),
+        timeoutMs: pretoolTimeoutMs,
         maxRetries: 0,
         config,
         spendMeta: { source: 'pretool', harness: norm.harness, callId: 'pretool_gate__tiebreak' },

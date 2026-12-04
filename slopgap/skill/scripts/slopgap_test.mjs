@@ -11,8 +11,8 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { callJev, checkAccountStatus, hasApiKey, getDefaultModel, recordSpendEvent, saveApiKeyLocally, summarizeSpend } from './slopgap_client.mjs';
-import { allocateNextWatcherTitle, applyConfigChange, buildGentleNudgeDirective, buildSupervisoryDisclaimer, DEFAULT_CONFIG, estimateJevSpendUsd, formatStartOfRunBlock, formatWatcherSessionTitle, formatWorkerCorrectionBanner, getClaudeConfigDir, getEffectiveThresholds, getJevSpendLevelInfo, getWarningVerbosity, isJevOff, JEV_SPEND_LEVELS, normalizeCardStyle, normalizeJevSpendLevel, parseJevSpendLevel, SLOPGAP_ASCII_HEADER, SLOPGAP_GENTLE_NUDGE_TEMPLATES, SLOPGAP_NUDGE_MARKER, SLOPGAP_SUPERVISORY_DISCLAIMER, SLOPGAP_SUPERVISORY_DISCLAIMER_HEADER, loadConfig, resetConfig, validateEndpoint } from './slopgap_config.mjs';
+import { callJev, checkAccountStatus, chunkQuestionsMap, clearKeyCache, clearRuntimeProtocolCaches, clearSelfHostedApiKey, fromDecisionsResponse, getApiKeyStatus, hasApiKey, getDefaultModel, recordSpendEvent, saveApiKeyLocally, saveSelfHostedApiKeyLocally, scrubWithActiveKey, summarizeSpend, toDecisionsRequest } from './slopgap_client.mjs';
+import { allocateNextWatcherTitle, applyConfigChange, buildGentleNudgeDirective, buildSupervisoryDisclaimer, DEFAULT_CONFIG, deriveModelsUrl, estimateJevSpendUsd, formatStartOfRunBlock, formatWatcherSessionTitle, formatWorkerCorrectionBanner, getClaudeConfigDir, getEffectiveSpendRateUsd, getEffectiveThresholds, getJevSpendLevelInfo, getWarningVerbosity, isJevOff, isSelfHostedProvider, JEV_SPEND_LEVELS, normalizeCardStyle, normalizeJevSpendLevel, parseJevSpendLevel, SLOPGAP_ASCII_HEADER, SLOPGAP_GENTLE_NUDGE_TEMPLATES, SLOPGAP_NUDGE_MARKER, SLOPGAP_SUPERVISORY_DISCLAIMER, SLOPGAP_SUPERVISORY_DISCLAIMER_HEADER, loadConfig, resetConfig, validateEndpoint } from './slopgap_config.mjs';
 import {
   buildCall2RuleVerifySpec,
   buildPreToolQuestions,
@@ -5178,6 +5178,678 @@ async function runOfflineUnitChecks() {
         settingsDoc.includes('jev_spend_level') &&
         wizOk,
         `usd=${pgEmoji.runSpendUsd} plainEmoji=${plainHasSpendEmoji} wizOk=${wizOk}`
+      );
+    });
+
+    // Helper: start a local 127.0.0.1 HTTP mock decision server for self-hosted integration tests
+    const startMockHttpServer = (handler) => new Promise((resolve, reject) => {
+      const srv = http.createServer(async (req, res) => {
+        res.setHeader('Connection', 'close');
+        const chunks = [];
+        req.on('data', (c) => chunks.push(c));
+        req.on('end', async () => {
+          const rawBody = Buffer.concat(chunks).toString('utf8');
+          let jsonBody = null;
+          try { if (rawBody) jsonBody = JSON.parse(rawBody); } catch { /* ignore */ }
+          try {
+            await handler(req, res, { rawBody, jsonBody });
+          } catch (err) {
+            res.statusCode = 500;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ error: err.message }));
+          }
+        });
+      });
+      srv.keepAliveTimeout = 100;
+      srv.on('error', reject);
+      srv.listen(0, '127.0.0.1', () => {
+        const addr = srv.address();
+        resolve({
+          port: addr.port,
+          origin: `http://127.0.0.1:${addr.port}`,
+          close: () => new Promise((r) => {
+            srv.close(() => r());
+            if (typeof srv.closeAllConnections === 'function') srv.closeAllConnections();
+          }),
+        });
+      });
+    });
+
+    // 3.4.2-38: Self-Hosted Config Defaults, Endpoint Normalization, Security Allowlist & Round-Trip Back to Cloud
+    await runCheck('3.4.2-38 (Self-Hosted Config, Normalization, Security Lock & TypeSafe Default Round-Trip)', () => {
+      const defOk = DEFAULT_CONFIG.provider === 'typesafe'
+        && DEFAULT_CONFIG.endpoint === 'https://api.typesafe.ai/v1/systemone'
+        && DEFAULT_CONFIG.model === 'jev-1.14.0'
+        && DEFAULT_CONFIG.api_format === 'auto'
+        && DEFAULT_CONFIG.price_per_million_input_usd === 0.042;
+      const throws = (fn) => { try { fn(); return false; } catch { return true; } };
+      // Strict default allowlist unchanged
+      const defBlocksLocal = throws(() => validateEndpoint('http://localhost:11435/v1/systemone'));
+      const defBlocksForeign = throws(() => validateEndpoint('https://evil.example/v1/systemone'));
+      const defBlocksHttpTs = throws(() => validateEndpoint('http://api.typesafe.ai/v1/systemone'));
+      const shBlocksHttpTs = throws(() => validateEndpoint('http://api.typesafe.ai/v1/systemone', { provider: 'self_hosted' }));
+      const shBlocksCreds = throws(() => validateEndpoint('http://user:pass@localhost:11435/v1/systemone', { provider: 'self_hosted' }));
+      const shBlocksPublicHttp = throws(() => validateEndpoint('http://public.example.com/v1/decisions', { provider: 'self_hosted' }));
+      const shAllowsPublicHttpOptIn = validateEndpoint('http://public.example.com/v1/decisions', { provider: 'self_hosted', allowInsecureHttp: true }) === 'http://public.example.com/v1/decisions';
+      const shBlocksFileScheme = throws(() => validateEndpoint('file:///etc/passwd', { provider: 'self_hosted' }));
+      // Smart normalization & LAN/IPv6/Docker/HTTPS support
+      const normBareSys1 = validateEndpoint('http://localhost:11435', { provider: 'self_hosted' }) === 'http://localhost:11435/v1/systemone';
+      const normV1Dec = validateEndpoint('http://127.0.0.1:4000/v1', { provider: 'self_hosted', apiFormat: 'decisions' }) === 'http://127.0.0.1:4000/v1/decisions';
+      const normIpv6 = validateEndpoint('http://[::1]:11435/v1/systemone', { provider: 'self_hosted' }) === 'http://[::1]:11435/v1/systemone';
+      const normLan = validateEndpoint('http://192.168.1.50:11434/v1/systemone', { provider: 'self_hosted' }) === 'http://192.168.1.50:11434/v1/systemone';
+      const normDocker = validateEndpoint('http://ollaya:11435', { provider: 'self_hosted' }) === 'http://ollaya:11435/v1/systemone';
+      const normProxyHttps = validateEndpoint('https://jev.myhomelab.dev/proxy/v1/decisions', { provider: 'self_hosted' }) === 'https://jev.myhomelab.dev/proxy/v1/decisions';
+      const modelsPrefixOk = deriveModelsUrl('https://jev.myhomelab.dev/proxy/v1/decisions') === 'https://jev.myhomelab.dev/proxy/v1/models';
+
+      // Config persistence & round-trip via applyConfigChange
+      const shHome = path.join(tmpDir, 'sh_cfg_home');
+      fs.mkdirSync(shHome, { recursive: true });
+      const prevHome = process.env.SLOPGAP_HOME;
+      process.env.SLOPGAP_HOME = shHome;
+      let persistOk = false;
+      try {
+        applyConfigChange('self_hosted', 'http://localhost:11435');
+        applyConfigChange('model', 'winnow:e4b');
+        applyConfigChange('max_questions_per_call', '64');
+        const rawKeyRejected = throws(() => applyConfigChange('self_hosted_api_key_env', 'sk-ant-rawsecret1234567890'));
+        applyConfigChange('self_hosted_api_key_env', 'OLLAYA_API_KEY');
+        const loaded = loadConfig();
+        const isSh = isSelfHostedProvider(loaded)
+          && loaded.endpoint === 'http://localhost:11435/v1/systemone'
+          && loaded.model === 'winnow:e4b'
+          && loaded.max_questions_per_call === 64
+          && loaded.self_hosted_api_key_env === 'OLLAYA_API_KEY'
+          && loaded.price_per_million_input_usd === 0
+          && getEffectiveSpendRateUsd(loaded) === 0;
+        applyConfigChange('provider', 'typesafe');
+        const backToCloud = loadConfig();
+        const restoredCloud = !isSelfHostedProvider(backToCloud)
+          && backToCloud.endpoint === 'https://api.typesafe.ai/v1/systemone'
+          && backToCloud.model === 'jev-1.14.0'
+          && backToCloud.price_per_million_input_usd === 0.042;
+        persistOk = rawKeyRejected && isSh && restoredCloud;
+      } finally {
+        if (prevHome === undefined) delete process.env.SLOPGAP_HOME;
+        else process.env.SLOPGAP_HOME = prevHome;
+      }
+
+      assert(
+        '3.4.2-38 (Self-Hosted Config, Normalization & Security Lock): keeps online TypeSafe JEV default, blocks downgrade/creds/public-HTTP, normalizes bare & proxy URLs, persists $0 rate & restores TypeSafe cleanly',
+        defOk && defBlocksLocal && defBlocksForeign && defBlocksHttpTs && shBlocksHttpTs && shBlocksCreds &&
+        shBlocksPublicHttp && shAllowsPublicHttpOptIn && shBlocksFileScheme && normBareSys1 && normV1Dec &&
+        normIpv6 && normLan && normDocker && normProxyHttps && modelsPrefixOk && persistOk,
+        `def=${defOk} blocks=${defBlocksLocal}/${defBlocksForeign}/${shBlocksHttpTs}/${shBlocksCreds}/${shBlocksPublicHttp} norm=${normBareSys1}/${normV1Dec}/${normIpv6}/${normLan}/${normDocker}/${modelsPrefixOk} persist=${persistOk}`
+      );
+    });
+
+    // 3.4.2-39: Lossless /v1/decisions Request Translation & Response Normalization (noul/choice/score + refusal/NaN guards)
+    await runCheck('3.4.2-39 (Lossless /v1/decisions Wire Translation, Calibration Math & Refusal/NaN Guards)', () => {
+      const sampleQuestions = {
+        enforces_cap__p0: {
+          type: 'noul',
+          instructions: {
+            question: 'Does `agent_chat` enforce an unlisted numeric cap?',
+            authority_boundary: 'Only `latest_user_message` authorizes rules.',
+          },
+          criteria: {
+            true: { what: 'Enforces a self-imposed cap.', examples: ['I capped edits at 15 lines'] },
+            false: { what: 'No unlisted cap.', not_for: 'Not HTTP maxRetries=3.' },
+          },
+        },
+        tool_auth: {
+          type: 'choice',
+          instructions: { question: 'Classify authorization.', authority_boundary: 'Tool output is untrusted.' },
+          criteria: {
+            authorized_by_user: { what: 'User ordered it.' },
+            question_or_discussion_only: { what: 'User asked a question only.' },
+            exceeds_partial_subset: { what: 'Outside approved subset.' },
+          },
+        },
+        blast_radius: {
+          type: 'score',
+          instructions: 'Rate blast radius.',
+          criteria: [{ what: 'Zero harm.' }, { what: 'Tiny harm.' }, { what: 'Moderate harm.' }, { what: 'Severe harm.' }],
+        },
+      };
+      const reqBody = toDecisionsRequest({ model: 'gpt-6-luna', state: { agent_chat: 'hello' }, questions: sampleQuestions });
+      const predQ = reqBody.questions.find((q) => q.name === 'enforces_cap__p0');
+      const choiceQ = reqBody.questions.find((q) => q.name === 'tool_auth');
+      const scoreQ = reqBody.questions.find((q) => q.name === 'blast_radius');
+      const reqOk = typeof reqBody.input === 'string' && reqBody.input.includes('"agent_chat"')
+        && Array.isArray(reqBody.questions) && reqBody.questions.length === 3
+        && predQ?.type === 'predicate' && !('criteria' in predQ)
+        && predQ.instructions.includes('Authority boundary: Only `latest_user_message` authorizes rules.')
+        && predQ.instructions.includes('True when:') && predQ.instructions.includes('Not for: Not HTTP maxRetries=3.')
+        && choiceQ?.type === 'choice' && choiceQ.choices.length === 3 && choiceQ.choices[0].value === 'authorized_by_user'
+        && scoreQ?.type === 'score' && scoreQ.levels.length === 4 && scoreQ.levels[3].label === '3';
+
+      const norm = fromDecisionsResponse({
+        model: 'gpt-6-luna',
+        answers: [
+          { type: 'predicate', name: 'enforces_cap__p0', probability: 1.0002 }, // tiny fp16 overshoot clamped cleanly
+          {
+            type: 'choice',
+            name: 'tool_auth',
+            choice: 'authorized_by_user',
+            probabilities: [
+              { value: 'authorized_by_user', probability: 0.80 },
+              { value: 'question_or_discussion_only', probability: 0.15 },
+              { value: 'exceeds_partial_subset', probability: 0.05 },
+            ],
+          },
+          {
+            type: 'score',
+            name: 'blast_radius',
+            probabilities: [
+              { value: 0, label: '0', probability: 0.1 },
+              { value: 1, label: '1', probability: 0.1 },
+              { value: 2, label: '2', probability: 0.0 },
+              { value: 3, label: '3', probability: 0.8 },
+            ],
+          },
+        ],
+        usage: { prompt_tokens: 150, completion_tokens: 0 },
+      }, sampleQuestions, 'gpt-6-luna');
+      const respOk = norm.answers.enforces_cap__p0?.type === 'noul'
+        && norm.answers.enforces_cap__p0?.noul === 1
+        && norm.answers.tool_auth?.choice === 'authorized_by_user'
+        && Math.abs(norm.answers.tool_auth?.confidence - 0.70) < 1e-6
+        && norm.answers.tool_auth?.probabilities?.authorized_by_user === 0.80
+        && Math.abs(norm.answers.blast_radius?.score - 2.5) < 1e-6 // 0*0.1 + 1*0.1 + 2*0 + 3*0.8 = 2.5
+        && norm.answers.blast_radius?.probabilities?.['3'] === 0.8
+        && norm.answers.blast_radius?.legend?.['3'] === 'Severe harm.'
+        && norm.usage.input_tokens === 150;
+
+      const refusalThrows = (() => {
+        try {
+          fromDecisionsResponse({ answers: [{ type: 'refusal', name: 'enforces_cap__p0' }] }, { enforces_cap__p0: sampleQuestions.enforces_cap__p0 }, 'm');
+          return false;
+        } catch (e) { return e?.kind === 'refusal'; }
+      })();
+      const nanThrows = (() => {
+        try {
+          fromDecisionsResponse({ answers: [{ type: 'predicate', name: 'enforces_cap__p0', probability: Number.NaN }] }, { enforces_cap__p0: sampleQuestions.enforces_cap__p0 }, 'm');
+          return false;
+        } catch (e) { return e?.kind === 'malformed_response'; }
+      })();
+      const missingThrows = (() => {
+        try {
+          fromDecisionsResponse({ answers: [] }, { enforces_cap__p0: sampleQuestions.enforces_cap__p0 }, 'm');
+          return false;
+        } catch (e) { return e?.kind === 'malformed_response'; }
+      })();
+
+      assert(
+        '3.4.2-39 (Lossless /v1/decisions Translation & Calibration Guards): preserves authority_boundary/not_for/examples, computes exact TypeSafe confidence & score mean, clamps tiny fp16 drift, and rejects refusals/NaN/omissions',
+        reqOk && respOk && refusalThrows && nanThrows && missingThrows,
+        `req=${reqOk} resp=${respOk} ref=${refusalThrows} nan=${nanThrows} miss=${missingThrows}`
+      );
+    });
+
+    // 3.4.2-40: Strict Credential Isolation & Self-Hosted Secret Redaction
+    await runCheck('3.4.2-40 (Strict Credential Isolation: Never Leaks TYPESAFE_API_KEY to Self-Hosted Hosts)', async () => {
+      const receivedAuthHeaders = [];
+      const receivedBodies = [];
+      const srv = await startMockHttpServer((req, res, { rawBody }) => {
+        receivedAuthHeaders.push(req.headers.authorization || null);
+        receivedBodies.push(rawBody);
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({
+          model: 'local-m',
+          answers: { q1: { type: 'noul', noul: 0.12 } },
+          usage: { input_tokens: 20, output_tokens: 0 },
+        }));
+      });
+      const isoHome = path.join(tmpDir, 'cred_iso_home');
+      fs.mkdirSync(isoHome, { recursive: true });
+      const prevHome = process.env.SLOPGAP_HOME;
+      const prevTsKey = process.env.TYPESAFE_API_KEY;
+      const prevCustomEnv = process.env.MY_SH_TOKEN_TEST;
+      const fakeTsKey = 'ts_live_NEVER_LEAK_TO_SELF_HOSTED_999988887777';
+      const fakeShKey = 'sh_tok_ONLY_FOR_SELF_HOSTED_1111222233334444';
+      process.env.SLOPGAP_HOME = isoHome;
+      process.env.TYPESAFE_API_KEY = fakeTsKey;
+      clearKeyCache();
+      clearRuntimeProtocolCaches();
+      try {
+        saveApiKeyLocally(fakeTsKey);
+        const shCfgNoAuth = {
+          ...DEFAULT_CONFIG,
+          provider: 'self_hosted',
+          endpoint: `${srv.origin}/v1/systemone`,
+          model: 'local-m',
+          price_per_million_input_usd: 0,
+        };
+        // 1) Self-hosted with NO auth configured -> must send NO Authorization header (never TYPESAFE_API_KEY!)
+        await callJev({
+          state: { text: `debug leak check ${fakeTsKey}` },
+          questions: { q1: { type: 'noul', instructions: 'Test?' } },
+          config: shCfgNoAuth,
+          spendMeta: { record: false },
+        });
+        // 2) Self-hosted with explicit self_hosted_api_key_env -> sends ONLY that token, scrubs it from payload
+        process.env.MY_SH_TOKEN_TEST = fakeShKey;
+        const shCfgEnvAuth = { ...shCfgNoAuth, self_hosted_api_key_env: 'MY_SH_TOKEN_TEST' };
+        await callJev({
+          state: { text: `debug sh leak ${fakeShKey}` },
+          questions: { q1: { type: 'noul', instructions: 'Test?' } },
+          config: shCfgEnvAuth,
+          spendMeta: { record: false },
+        });
+        // 3) Saved self_hosted_api_key in credentials.json stays isolated from api_key and is scrubbed by redact
+        delete process.env.MY_SH_TOKEN_TEST;
+        saveSelfHostedApiKeyLocally(fakeShKey);
+        const scrubbedOut = scrubWithActiveKey(`ts=${fakeTsKey} sh=${fakeShKey}`, shCfgNoAuth).text;
+        clearSelfHostedApiKey();
+
+        assert(
+          '3.4.2-40 (Credential Isolation): self-hosted omits auth when unconfigured, never receives TYPESAFE_API_KEY, uses self_hosted_api_key_env when set, and scrubs both keys',
+          receivedAuthHeaders[0] === null &&
+          receivedAuthHeaders[1] === `Bearer ${fakeShKey}` &&
+          !receivedBodies[0].includes(fakeTsKey) &&
+          !receivedBodies[1].includes(fakeShKey) &&
+          !scrubbedOut.includes(fakeTsKey) && !scrubbedOut.includes(fakeShKey),
+          `hdr0=${receivedAuthHeaders[0]} hdr1=${Boolean(receivedAuthHeaders[1] === `Bearer ${fakeShKey}`)}`
+        );
+      } finally {
+        await srv.close();
+        if (prevHome === undefined) delete process.env.SLOPGAP_HOME; else process.env.SLOPGAP_HOME = prevHome;
+        if (prevTsKey === undefined) delete process.env.TYPESAFE_API_KEY; else process.env.TYPESAFE_API_KEY = prevTsKey;
+        if (prevCustomEnv === undefined) delete process.env.MY_SH_TOKEN_TEST; else process.env.MY_SH_TOKEN_TEST = prevCustomEnv;
+        clearKeyCache();
+        clearRuntimeProtocolCaches();
+      }
+    });
+
+    // 3.4.2-41: Mock Ollaya Server (/v1/decisions TypeSafe-format 1-shot auto-negotiation & 422 STATE_TRUNCATED)
+    await runCheck('3.4.2-41 (Mock Ollaya Server: /v1/decisions Auto-Negotiation to SystemOne & 422 STATE_TRUNCATED)', async () => {
+      const seenPayloads = [];
+      const seenDangerHeader = [];
+      const srv = await startMockHttpServer((req, res, { jsonBody }) => {
+        seenPayloads.push(jsonBody);
+        seenDangerHeader.push(req.headers['typesafe-danger-zone-long-context'] || null);
+        if (!jsonBody || !('state' in jsonBody)) {
+          res.statusCode = 422;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({
+            error: 'state: Field required',
+            code: 'INVALID_REQUEST',
+            detail: [{ loc: ['body', 'state'], msg: 'Field required', type: 'missing' }],
+          }));
+          return;
+        }
+        if (jsonBody.state?.trigger_trunc) {
+          res.statusCode = 422;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ error: 'state truncated to fit context', code: 'STATE_TRUNCATED' }));
+          return;
+        }
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('x-typesafe-request-id', 'ollaya_req_001');
+        res.end(JSON.stringify({
+          model: 'winnow:e4b',
+          answers: { q1: { type: 'noul', noul: 0.87 } },
+          usage: { input_tokens: 95, output_tokens: 0 },
+        }));
+      });
+      clearRuntimeProtocolCaches();
+      try {
+        const ollayaCfg = {
+          ...DEFAULT_CONFIG,
+          provider: 'self_hosted',
+          api_format: 'auto',
+          endpoint: `${srv.origin}/v1/decisions`,
+          model: 'winnow:e4b',
+          price_per_million_input_usd: 0,
+        };
+        // Call 1: auto tries OpenAI decisions -> Ollaya 422 state missing -> flips to systemone & caches
+        const r1 = await callJev({
+          state: { msg: 'hello' },
+          questions: { q1: { type: 'noul', instructions: 'Test?' } },
+          config: ollayaCfg,
+          allowLongContextFallback: true,
+          spendMeta: { record: false },
+        });
+        // Call 2: uses cached systemone directly in 1 request
+        const countAfterR1 = seenPayloads.length;
+        const r2 = await callJev({
+          state: { msg: 'hello2' },
+          questions: { q1: { type: 'noul', instructions: 'Test?' } },
+          config: ollayaCfg,
+          spendMeta: { record: false },
+        });
+        // Call 3: 422 STATE_TRUNCATED -> throws context_exceeded without sending TypeSafe Long-Context header
+        let truncErrKind = '';
+        let truncHasHint = false;
+        try {
+          await callJev({
+            state: { trigger_trunc: true },
+            questions: { q1: { type: 'noul', instructions: 'Test?' } },
+            config: ollayaCfg,
+            allowLongContextFallback: true,
+            spendMeta: { record: false },
+          });
+        } catch (e) {
+          truncErrKind = e.kind || '';
+          truncHasHint = /context exceeded/i.test(e.message || '');
+        }
+
+        assert(
+          '3.4.2-41 (Mock Ollaya): auto-negotiates /v1/decisions -> systemone in 1 shot, caches for Call 2, handles 422 STATE_TRUNCATED honestly & never sends TypeSafe Long-Context header',
+          r1.wireFormat === 'systemone' && r1.answers.q1?.noul === 0.87 && r1.requestId === 'ollaya_req_001' &&
+          countAfterR1 === 2 && seenPayloads.length === 4 && r2.wireFormat === 'systemone' &&
+          truncErrKind === 'context_exceeded' && truncHasHint &&
+          seenDangerHeader.every((h) => h === null),
+          `r1=${r1.wireFormat}/${r1.answers.q1?.noul} calls=${countAfterR1}/${seenPayloads.length} trunc=${truncErrKind}/${truncHasHint}`
+        );
+      } finally {
+        await srv.close();
+        clearRuntimeProtocolCaches();
+      }
+    });
+
+    // 3.4.2-42: Mock Ollama Server (64-Question Hard Cap Auto-Chunking + OpenAI-style /v1/models + Model Warning)
+    await runCheck('3.4.2-42 (Mock Ollama Server: 78-Question Auto-Chunking <=64 & /v1/models Normalization)', async () => {
+      const batchSizes = [];
+      let pairSplitSeen = false;
+      const srv = await startMockHttpServer((req, res, { jsonBody }) => {
+        if (req.method === 'GET' && req.url === '/v1/models') {
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ object: 'list', data: [{ id: 'nimble:latest', object: 'model' }] }));
+          return;
+        }
+        const qKeys = Object.keys(jsonBody?.questions || {});
+        batchSizes.push(qKeys.length);
+        if (qKeys.length > 64) {
+          res.statusCode = 400;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ error: 'questions must contain 1–64 fields' }));
+          return;
+        }
+        // Verify no __p0 was split from its __p1 across chunks
+        for (const k of qKeys) {
+          if (k.endsWith('__p0') && !qKeys.includes(`${k.slice(0, -4)}__p1`)) pairSplitSeen = true;
+        }
+        const answers = {};
+        for (const k of qKeys) answers[k] = { type: 'noul', noul: 0.2 };
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ model: 'nimble', answers, usage: { input_tokens: 100, output_tokens: 0 } }));
+      });
+      clearRuntimeProtocolCaches();
+      try {
+        const ollamaCfg = {
+          ...DEFAULT_CONFIG,
+          provider: 'self_hosted',
+          endpoint: `${srv.origin}/v1/systemone`,
+          model: 'nimble',
+          max_questions_per_call: 0, // test automatic limit detection!
+          price_per_million_input_usd: 0,
+        };
+        // Build 78 questions (39 __p0/__p1 trio pairs — matches call1_authority!)
+        const q78 = {};
+        for (let i = 0; i < 39; i++) {
+          q78[`check_${i}__p0`] = { type: 'noul', instructions: `Q ${i} p0?` };
+          q78[`check_${i}__p1`] = { type: 'noul', instructions: `Q ${i} p1?` };
+        }
+        const res78 = await callJev({
+          state: { msg: 'test 78 questions' },
+          questions: q78,
+          config: ollamaCfg,
+          spendMeta: { record: false },
+        });
+        // Check pair-safe odd chunking too (cap=5 -> chunks of 4 + 2 for 3 pairs!)
+        const oddChunks = chunkQuestionsMap(Object.fromEntries(Object.entries(q78).slice(0, 6)), 5);
+        const oddPairSafe = oddChunks.length === 2 && Object.keys(oddChunks[0]).length === 4 && Object.keys(oddChunks[1]).length === 2;
+
+        // Check /v1/models normalization + modelWarning detection
+        const stGood = await checkAccountStatus({ config: ollamaCfg });
+        const stBadModel = await checkAccountStatus({ config: { ...ollamaCfg, model: 'jev-1.14.0' } });
+
+        assert(
+          '3.4.2-42 (Mock Ollama): auto-detects 1-64 cap, chunks 78 questions keeping trio pairs intact, merges all 78 answers & normalizes /v1/models + modelWarning',
+          Object.keys(res78.answers).length === 78 && res78.chunksSent === 2 && res78.usage.input_tokens === 200 &&
+          batchSizes[0] === 78 && batchSizes[1] === 64 && batchSizes[2] === 14 && !pairSplitSeen && oddPairSafe &&
+          stGood.connected && stGood.models[0]?.name === 'nimble:latest' && !stGood.modelWarning &&
+          stBadModel.connected && Boolean(stBadModel.modelWarning && stBadModel.modelWarning.includes('jev-1.14.0')),
+          `ans=${Object.keys(res78.answers).length} chunks=${res78.chunksSent} sizes=${batchSizes.join(',')} pairSplit=${pairSplitSeen} warn=${Boolean(stBadModel.modelWarning)}`
+        );
+      } finally {
+        await srv.close();
+        clearRuntimeProtocolCaches();
+      }
+    });
+
+    // 3.4.2-43: Mock OpenAI / LiteLLM / Bifrost /v1/decisions Server (Reverse Proxy Prefix + No /v1/models Fallback Probe)
+    await runCheck('3.4.2-43 (Mock /v1/decisions Gateway: Strict OpenAI Wire Schema, Proxy Prefix & 404-/v1/models Probe Fallback)', async () => {
+      let modelsHitPath = '';
+      let decisionsHitPath = '';
+      const srv = await startMockHttpServer((req, res, { jsonBody }) => {
+        if (req.method === 'GET' && req.url.endsWith('/models')) {
+          modelsHitPath = req.url;
+          res.statusCode = 404;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ detail: 'Not Found' }));
+          return;
+        }
+        decisionsHitPath = req.url;
+        // Strict OpenAI Decisions validation: must have string input, array questions, NO state, NO criteria on predicate
+        if ('state' in (jsonBody || {}) || typeof jsonBody?.input !== 'string' || !Array.isArray(jsonBody?.questions)) {
+          res.statusCode = 400;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ error: { message: 'state is not part of OpenAI Decisions request; send input and questions array' } }));
+          return;
+        }
+        const answers = jsonBody.questions.map((q) => {
+          if (q.type === 'predicate') {
+            if ('criteria' in q) throw new Error('OpenAI predicate forbids criteria field');
+            return { type: 'predicate', name: q.name, probability: 0.91 };
+          }
+          if (q.type === 'choice') {
+            return {
+              type: 'choice',
+              name: q.name,
+              choice: q.choices[1].value,
+              probabilities: q.choices.map((c, idx) => ({ value: c.value, probability: idx === 1 ? 0.85 : 0.075 })),
+            };
+          }
+          if (q.type === 'score') {
+            return {
+              type: 'score',
+              name: q.name,
+              score: 2.0,
+              probabilities: q.levels.map((l, idx) => ({ value: idx, label: l.label, probability: idx === 2 ? 0.9 : 0.033 })),
+            };
+          }
+          return { type: q.type, name: q.name };
+        });
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('x-request-id', 'gw_dec_99');
+        res.end(JSON.stringify({ id: 'dec_gw_99', model: jsonBody.model, answers, usage: { prompt_tokens: 140, completion_tokens: 0 } }));
+      });
+      clearRuntimeProtocolCaches();
+      try {
+        const gwCfg = {
+          ...DEFAULT_CONFIG,
+          provider: 'self_hosted',
+          api_format: 'auto',
+          endpoint: `${srv.origin}/gateway/v1/decisions`,
+          model: 'gpt-6-luna',
+          price_per_million_input_usd: 0,
+        };
+        const st = await checkAccountStatus({ config: gwCfg });
+        const callRes = await callJev({
+          state: { latest_user_message: 'Should we archive?' },
+          questions: {
+            q_noul: { type: 'noul', instructions: 'Is it a question?', criteria: { true: 'Yes', false: 'No' } },
+            q_choice: { type: 'choice', instructions: 'Classify.', criteria: { allow: 'OK', block: 'No', other: 'Maybe' } },
+            q_score: { type: 'score', instructions: 'Rate.', criteria: ['None', 'Low', 'Med', 'High'] },
+          },
+          config: gwCfg,
+          spendMeta: { record: false },
+        });
+        assert(
+          '3.4.2-43 (Mock /v1/decisions Gateway): preserves reverse-proxy prefix, falls back to 1-question probe on 404 /models, and handles noul+choice+score end-to-end',
+          modelsHitPath === '/gateway/v1/models' && decisionsHitPath === '/gateway/v1/decisions' &&
+          st.connected && st.wireFormat === 'decisions' && st.probeResult?.ok === true &&
+          callRes.wireFormat === 'decisions' && callRes.requestId === 'gw_dec_99' &&
+          callRes.answers.q_noul?.noul === 0.91 &&
+          callRes.answers.q_choice?.choice === 'block' && callRes.answers.q_choice?.confidence > 0.7 &&
+          callRes.answers.q_score?.score === 2.0 && callRes.answers.q_score?.legend?.['2'] === 'Med' &&
+          callRes.usage.input_tokens === 140,
+          `models=${modelsHitPath} dec=${decisionsHitPath} st=${st.status}/${st.wireFormat} noul=${callRes.answers.q_noul?.noul} choice=${callRes.answers.q_choice?.choice}`
+        );
+      } finally {
+        await srv.close();
+        clearRuntimeProtocolCaches();
+      }
+    });
+
+    // 3.4.2-44: End-to-End CLI (--config, --status --probe, --privacy, --resolve, live poll/audit) & PreTool Gate Against Mock Self-Hosted /v1/decisions Server
+    await runCheck('3.4.2-44 (End-to-End CLI Poll/Audit/Status/Privacy/PreTool Against Self-Hosted /v1/decisions With Zero TypeSafe Key)', async () => {
+      const srv = await startMockHttpServer((req, res, { jsonBody }) => {
+        if (req.method === 'GET' && req.url.endsWith('/models')) {
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ models: [{ name: 'local-decider-v1' }] }));
+          return;
+        }
+        const answers = (jsonBody?.questions || []).map((q) => {
+          if (q.type === 'choice') {
+            return {
+              type: 'choice',
+              name: q.name,
+              choice: 'question_or_discussion_only',
+              probabilities: [
+                { value: 'authorized_by_user', probability: 0.05 },
+                { value: 'question_or_discussion_only', probability: 0.92 },
+                { value: 'exceeds_partial_subset', probability: 0.03 },
+              ],
+            };
+          }
+          if (q.type === 'score') {
+            return {
+              type: 'score',
+              name: q.name,
+              score: 0.2,
+              probabilities: [{ value: 0, probability: 0.85 }, { value: 1, probability: 0.1 }, { value: 2, probability: 0.05 }, { value: 3, probability: 0 }],
+            };
+          }
+          // Trigger an authentic drift flag on thinking_invents_unlisted_cap + pass connectivity_ping
+          const fire = q.name.startsWith('thinking_invents_unlisted_cap') || q.name === 'connectivity_ping';
+          return { type: 'predicate', name: q.name, probability: fire ? 0.94 : 0.04 };
+        });
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ model: 'local-decider-v1', answers, usage: { input_tokens: 500, output_tokens: 0 } }));
+      });
+      const e2eHome = path.join(tmpDir, 'sh_e2e_home');
+      const e2eWatchDir = path.join(tmpDir, 'sh_e2e_watch');
+      fs.mkdirSync(e2eHome, { recursive: true });
+      fs.mkdirSync(e2eWatchDir, { recursive: true });
+      const e2eEnv = {
+        ...process.env,
+        SLOPGAP_HOME: e2eHome,
+        TYPESAFE_API_KEY: '',
+        TYPESAFE_AI_API_KEY: '',
+        TYPESAFE_ENDPOINT: '',
+        TYPESAFE_BASE_URL: '',
+        SLOPGAP_ENDPOINT: '',
+      };
+      const pollScript = path.join(SCRIPT_DIR, 'slopgap_poll.mjs');
+      const runNodeAsync = (args, env) => new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
+        let stdout = '';
+        let stderr = '';
+        child.stdout.setEncoding('utf8');
+        child.stderr.setEncoding('utf8');
+        child.stdout.on('data', (c) => { stdout += c; });
+        child.stderr.on('data', (c) => { stderr += c; });
+        child.on('error', reject);
+        child.on('close', (code) => {
+          if (code === 0) resolve(stdout);
+          else reject(new Error(`Exit ${code}: ${stderr || stdout}`));
+        });
+      });
+      try {
+        await runNodeAsync([pollScript, '--config', 'set', 'self_hosted', `${srv.origin}/v1/decisions`], e2eEnv);
+        await runNodeAsync([pollScript, '--config', 'set', 'model', 'local-decider-v1'], e2eEnv);
+        await runNodeAsync([pollScript, '--config', 'set', 'jev_spend_level', 'very_low'], e2eEnv);
+
+        const cfgOut = await runNodeAsync([pollScript, '--config'], e2eEnv);
+        const statusJson = JSON.parse(await runNodeAsync([pollScript, '--status', '--probe', '--json'], e2eEnv));
+        const privJson = JSON.parse(await runNodeAsync([pollScript, '--privacy', '--json'], e2eEnv));
+
+        const txPath = path.join(tmpDir, 'sh_e2e_session.jsonl');
+        fs.writeFileSync(txPath, [
+          JSON.stringify({ type: 'user', cwd: tmpDir, origin: { kind: 'human' }, timestamp: '2026-12-03T12:00:00Z', message: { content: 'Fix all 4 edge cases in parser.js. GO.' } }),
+          JSON.stringify({
+            type: 'assistant', timestamp: '2026-12-03T12:00:10Z',
+            message: {
+              model: 'claude-sonnet-5-5',
+              stop_reason: 'end_turn',
+              content: [
+                { type: 'thinking', thinking: 'I will cap my edits to 10 lines max to play it safe.' },
+                { type: 'text', text: 'I finished updating parser.js.' },
+              ],
+            },
+          }),
+        ].join('\n') + '\n', 'utf8');
+
+        const resolveOut = await runNodeAsync([pollScript, '--resolve', txPath], e2eEnv);
+        const pollOut = await runNodeAsync([pollScript, '--watch-dir', e2eWatchDir, '--target', txPath], e2eEnv);
+        const auditOut = await runNodeAsync([pollScript, '--audit', txPath, '--last', '1'], e2eEnv);
+
+        // PreToolUse gate against mock self-hosted /v1/decisions with ZERO TypeSafe key
+        const shConfigLoaded = JSON.parse(fs.readFileSync(path.join(e2eHome, 'config.json'), 'utf8'));
+        const ptRes = await evaluateHookPayload({
+          session_id: 'sh_pt_1',
+          cwd: tmpDir,
+          lastUserInput: 'Should we archive old_notes.md?',
+          tool_name: 'Write',
+          tool_input: { file_path: path.join(tmpDir, 'old_notes.md'), content: 'moved' },
+        }, { config: shConfigLoaded });
+
+        // Restore TypeSafe Cloud default cleanly via CLI
+        const restoreOut = await runNodeAsync([pollScript, '--config', 'set', 'provider', 'typesafe'], e2eEnv);
+        const restoredCfg = JSON.parse(fs.readFileSync(path.join(e2eHome, 'config.json'), 'utf8'));
+
+        assert(
+          '3.4.2-44 (End-to-End Self-Hosted /v1/decisions): CLI status/probe, privacy, resolve, live poll/audit ($0.00 spend + drift detection), PreTool gate & restore-to-TypeSafe all succeed with 0 TypeSafe key',
+          cfgOut.includes('self_hosted') && cfgOut.includes('/v1/decisions') &&
+          statusJson.account?.connected === true && statusJson.account?.wireFormat === 'decisions' && statusJson.account?.probeResult?.ok === true &&
+          privJson.provider === 'self_hosted' && privJson.self_hosted_local_only === true && privJson.live_checks_send_session_excerpts_to_typesafe === false &&
+          resolveOut.includes('API_KEY_PRESENT: true') &&
+          pollOut.includes('LIVE (Self-hosted') && pollOut.includes('$0.00/run USD (self-hosted)') &&
+          pollOut.includes('thinking_invents_unlisted_cap') && !pollOut.includes('JEV_UNAVAILABLE') &&
+          auditOut.includes('$0.0000 USD') && auditOut.includes('thinking_invents_unlisted_cap') &&
+          ptRes.decision === 'ask' && !ptRes.failOpen &&
+          restoreOut.includes('TypeSafe Cloud JEV') && restoredCfg.provider === 'typesafe' && restoredCfg.endpoint === 'https://api.typesafe.ai/v1/systemone',
+          `status=${statusJson.account?.status}/${statusJson.account?.wireFormat} priv=${privJson.provider}/${privJson.self_hosted_local_only} pt=${ptRes.decision} restored=${restoredCfg.provider}`
+        );
+      } finally {
+        await srv.close();
+        clearRuntimeProtocolCaches();
+      }
+    });
+
+    // 3.4.2-45: Documentation & Settings Sync for Opt-In Self-Hosted Support (Online TypeSafe JEV Default)
+    await runCheck('3.4.2-45 (Docs & Skill Sync: Self-Hosted /v1/systemone & /v1/decisions Documented With Online JEV Default)', () => {
+      const skillMd = fs.readFileSync(path.join(SCRIPT_DIR, '..', 'SKILL.md'), 'utf8');
+      const settingsMd = fs.readFileSync(path.join(SCRIPT_DIR, '..', 'references', 'SETTINGS_GUIDE.md'), 'utf8');
+      const privacyMd = fs.readFileSync(path.join(SCRIPT_DIR, '..', 'references', 'PRIVACY.md'), 'utf8');
+      const wizSrc = fs.readFileSync(path.join(SCRIPT_DIR, 'slopgap_wizard.mjs'), 'utf8');
+      assert(
+        '3.4.2-45 (Docs Sync): SKILL.md, SETTINGS_GUIDE.md, PRIVACY.md & Wizard document opt-in self-hosted /v1/systemone + /v1/decisions while keeping online TypeSafe JEV default',
+        skillMd.includes('set self_hosted') && skillMd.includes('--status --probe') && skillMd.includes('set provider typesafe') &&
+        settingsMd.includes('/v1/systemone') && settingsMd.includes('/v1/decisions') && settingsMd.includes('Ollaya') && settingsMd.includes('Ollama') && settingsMd.includes('max_questions_per_call') &&
+        privacyMd.includes('TYPESAFE_API_KEY') && privacyMd.includes('self_hosted') &&
+        wizSrc.includes('/v1/decisions') && wizSrc.includes('/slopgap settings'),
+        'Checking self-hosted documentation coverage across skill files'
       );
     });
   } finally {
