@@ -6255,8 +6255,9 @@ async function runOfflineUnitChecks() {
         const resetRes = applyConfigChange('reset');
         const resetOk = resetRes.config.provider === 'typesafe' && !resetRes.config.config_error;
 
-        // 5) N1: applyPreToolHooks refuses to overwrite unparseable Claude settings.json
-        const fakeClaudeDir = path.join(tmpDir, 'fable_n1_claude');
+        // 5) N1: applyPreToolHooks refuses to overwrite unparseable Claude settings.json (with isolated HOME/USERPROFILE so host ~/.gemini is NEVER touched!)
+        const fakeUserHome = path.join(tmpDir, 'fable_n1_home');
+        const fakeClaudeDir = path.join(fakeUserHome, '.claude');
         fs.mkdirSync(fakeClaudeDir, { recursive: true });
         const brokenSettingsPath = path.join(fakeClaudeDir, 'settings.json');
         const rawBrokenSettings = '{"permissions": {"allow": ["Read"],},}';
@@ -6265,7 +6266,7 @@ async function runOfflineUnitChecks() {
         let n1Blocked = false;
         try {
           execFileSync(process.execPath, [pollScript, '--mode', 'nudge', '--apply-hooks'], {
-            env: { ...process.env, SLOPGAP_HOME: f1Home, CLAUDE_CONFIG_DIR: fakeClaudeDir },
+            env: { ...process.env, HOME: fakeUserHome, USERPROFILE: fakeUserHome, SLOPGAP_HOME: f1Home, CLAUDE_CONFIG_DIR: fakeClaudeDir },
             encoding: 'utf8',
             stdio: ['ignore', 'pipe', 'pipe'],
           });
