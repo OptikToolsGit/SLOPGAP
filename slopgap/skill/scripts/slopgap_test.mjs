@@ -11,8 +11,8 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { callJev, checkAccountStatus, chunkQuestionsMap, clearKeyCache, clearRuntimeProtocolCaches, clearSelfHostedApiKey, fromDecisionsResponse, getApiKeyStatus, hasApiKey, getDefaultModel, recordSpendEvent, saveApiKeyLocally, saveSelfHostedApiKeyLocally, scrubWithActiveKey, summarizeSpend, toDecisionsRequest } from './slopgap_client.mjs';
-import { allocateNextWatcherTitle, applyConfigChange, buildGentleNudgeDirective, buildSupervisoryDisclaimer, DEFAULT_CONFIG, deriveModelsUrl, estimateJevSpendUsd, formatStartOfRunBlock, formatWatcherSessionTitle, formatWorkerCorrectionBanner, getClaudeConfigDir, getEffectiveSpendRateUsd, getEffectiveThresholds, getJevSpendLevelInfo, getWarningVerbosity, isJevOff, isSelfHostedProvider, JEV_SPEND_LEVELS, normalizeCardStyle, normalizeJevSpendLevel, parseJevSpendLevel, SLOPGAP_ASCII_HEADER, SLOPGAP_GENTLE_NUDGE_TEMPLATES, SLOPGAP_NUDGE_MARKER, SLOPGAP_SUPERVISORY_DISCLAIMER, SLOPGAP_SUPERVISORY_DISCLAIMER_HEADER, loadConfig, resetConfig, validateEndpoint } from './slopgap_config.mjs';
+import { callJev, checkAccountStatus, chunkQuestionsMap, clearKeyCache, clearRuntimeProtocolCaches, clearSelfHostedApiKey, detectWireFormatMismatch, flattenSystemOneCriteria, fromDecisionsResponse, getApiKeyStatus, getDefaultEndpoint, hasApiKey, getDefaultModel, normalizeSystemOneResponse, recordSpendEvent, saveApiKeyLocally, saveSelfHostedApiKeyLocally, scrubWithActiveKey, summarizeSpend, toDecisionsRequest } from './slopgap_client.mjs';
+import { allocateNextWatcherTitle, applyConfigChange, buildGentleNudgeDirective, buildSupervisoryDisclaimer, DEFAULT_CONFIG, deriveModelsUrl, estimateJevSpendUsd, formatStartOfRunBlock, formatWatcherSessionTitle, formatWorkerCorrectionBanner, getClaudeConfigDir, getEffectiveSpendRateUsd, getEffectiveThresholds, getJevSpendLevelInfo, getWarningVerbosity, isJevOff, isSelfHostedProvider, JEV_SPEND_LEVELS, normalizeCardStyle, normalizeConfig, normalizeJevSpendLevel, parseJevSpendLevel, SLOPGAP_ASCII_HEADER, SLOPGAP_GENTLE_NUDGE_TEMPLATES, SLOPGAP_NUDGE_MARKER, SLOPGAP_SUPERVISORY_DISCLAIMER, SLOPGAP_SUPERVISORY_DISCLAIMER_HEADER, loadConfig, resetConfig, validateEndpoint, validateSelfHostedKeyEnvName } from './slopgap_config.mjs';
 import {
   buildCall2RuleVerifySpec,
   buildPreToolQuestions,
@@ -48,6 +48,7 @@ import {
   saveVerifiedRequirements,
 } from './slopgap_provenance.mjs';
 import {
+  clearRuntimeSecretsCache,
   isSensitiveFilePath,
   redactText,
 } from './slopgap_redact.mjs';
@@ -5851,6 +5852,365 @@ async function runOfflineUnitChecks() {
         wizSrc.includes('/v1/decisions') && wizSrc.includes('/slopgap settings'),
         'Checking self-hosted documentation coverage across skill files'
       );
+    });
+
+    // 3.4.2-46: Adversarial SSRF, Cloud Metadata, IPv6 ULA, Trailing-Dot, Query Secrets, Redirects & Fail-Closed Config
+    await runCheck('3.4.2-46 (Adversarial SSRF, Cloud Metadata, IPv6 ULA, Trailing Dot & Fail-Closed Self-Hosted Config)', async () => {
+      const mustBlock = [
+        ['http://169.254.169.254/latest/meta-data/', { provider: 'self_hosted' }],
+        ['https://169.254.169.254/v1/systemone', { provider: 'self_hosted', allowInsecureHttp: true }],
+        ['http://2852039166/latest/meta-data/', { provider: 'self_hosted' }],
+        ['http://[::ffff:169.254.169.254]/v1/systemone', { provider: 'self_hosted' }],
+        ['http://[fd00:ec2::254]/v1/systemone', { provider: 'self_hosted' }],
+        ['http://metadata.google.internal/computeMetadata/v1/', { provider: 'self_hosted' }],
+        ['http://[fc::1]/v1/systemone', { provider: 'self_hosted' }],
+        ['http://[fe80::1]/v1/systemone', { provider: 'self_hosted' }],
+        ['http://0.0.0.0/v1/systemone', { provider: 'self_hosted' }],
+        ['http://api.typesafe.ai./v1/systemone', { provider: 'self_hosted', allowInsecureHttp: true }],
+        ['https://local.example/v1/systemone?api_key=secret123', { provider: 'self_hosted' }],
+        ['https://local.example/v1/systemone#frag', { provider: 'self_hosted' }],
+        ['https://api.typesafe.ai/v1/systemone?foo=bar', { provider: 'typesafe' }],
+      ];
+      let blockedCount = 0;
+      for (const [url, opts] of mustBlock) {
+        try { validateEndpoint(url, opts); } catch { blockedCount++; }
+      }
+      // Valid ULA & IPv4-mapped loopback stay allowed in self_hosted mode
+      const ulaOk = validateEndpoint('http://[fd12:3456::1]:11435', { provider: 'self_hosted' }).includes('/v1/systemone');
+      const v4MappedLoOk = validateEndpoint('http://[::ffff:127.0.0.1]:11435', { provider: 'self_hosted' }).includes('/v1/systemone');
+
+      // Fail-closed normalizeConfig: broken self_hosted endpoint must NEVER silently flip back to api.typesafe.ai!
+      const brokenNorm = normalizeConfig({
+        provider: 'self_hosted',
+        endpoint: 'http://public-unencrypted.example.com/v1/decisions',
+        allow_insecure_http: false,
+      });
+      const failClosedOk = brokenNorm.provider === 'self_hosted' && brokenNorm.endpoint === '';
+      const badModelsUrl = deriveModelsUrl('not a url');
+
+      // applyConfigChange('allow_insecure_http', 'false') refuses instead of silently reverting to TypeSafe Cloud
+      const advHome = path.join(tmpDir, 'adv_ssrf_home');
+      fs.mkdirSync(advHome, { recursive: true });
+      const prevHome = process.env.SLOPGAP_HOME;
+      process.env.SLOPGAP_HOME = advHome;
+      let toggleBlocked = false;
+      try {
+        applyConfigChange('allow_insecure_http', 'true');
+        applyConfigChange('self_hosted', 'http://public-box.example.com/v1/decisions');
+        try { applyConfigChange('allow_insecure_http', 'false'); } catch { toggleBlocked = true; }
+      } finally {
+        if (prevHome === undefined) delete process.env.SLOPGAP_HOME; else process.env.SLOPGAP_HOME = prevHome;
+      }
+
+      // HTTP 302 redirect must be rejected by redirect: 'error'
+      const srv302 = await startMockHttpServer((req, res) => {
+        res.statusCode = 302;
+        res.setHeader('Location', 'http://169.254.169.254/latest/meta-data/');
+        res.end('');
+      });
+      let redirectBlocked = false;
+      try {
+        await callJev({
+          state: { text: 'test' },
+          questions: { q1: { type: 'noul', instructions: 'Test?' } },
+          config: { ...DEFAULT_CONFIG, provider: 'self_hosted', endpoint: `${srv302.origin}/v1/systemone`, model: 'm' },
+          maxRetries: 0,
+          spendMeta: { record: false },
+        });
+      } catch { redirectBlocked = true; } finally {
+        await srv302.close();
+      }
+
+      assert(
+        '3.4.2-46 (Adversarial SSRF & Fail-Closed): blocks IMDS/IPv4-mapped/IPv6-ULA-bypass/trailing-dot/query-secret/302-redirect and fails closed on broken self_hosted config',
+        blockedCount === mustBlock.length && ulaOk && v4MappedLoOk && failClosedOk && badModelsUrl === null && toggleBlocked && redirectBlocked,
+        `blocked=${blockedCount}/${mustBlock.length} ula=${ulaOk} v4lo=${v4MappedLoOk} closed=${failClosedOk} toggle=${toggleBlocked} redir=${redirectBlocked}`
+      );
+    });
+
+    // 3.4.2-47: Adversarial Credential Isolation, Sensitive Env Blocklist & Non-Secret-Named Key Redaction
+    await runCheck('3.4.2-47 (Adversarial Credential Isolation & Complete Self-Hosted Secret Scrubbing)', async () => {
+      const blockedEnvNames = [
+        ['TYPESAFE_API_KEY', 'localhost'],
+        ['TYPESAFE_AI_API_KEY', 'localhost'],
+        ['ANTHROPIC_API_KEY', 'localhost'],
+        ['AWS_SECRET_ACCESS_KEY', 'localhost'],
+        ['GITHUB_TOKEN', 'localhost'],
+        ['GH_TOKEN', 'localhost'],
+        ['OPENAI_API_KEY', 'evil.example.com'],
+        ['github_pat_11ABCDEF123456', 'localhost'],
+        ['tslive_1234567890abcdef', 'localhost'],
+      ];
+      const allBlocked = blockedEnvNames.every(([envName, host]) => !validateSelfHostedKeyEnvName(envName, { targetHost: host }).ok);
+      const openaiAllowedOnlyOnOpenAi = validateSelfHostedKeyEnvName('OPENAI_API_KEY', { targetHost: 'api.openai.com' }).ok;
+      const ollayaAllowed = validateSelfHostedKeyEnvName('OLLAYA_API_KEY', { targetHost: 'localhost' }).ok;
+
+      const advCredHome = path.join(tmpDir, 'adv_cred_home');
+      fs.mkdirSync(advCredHome, { recursive: true });
+      const prevHome = process.env.SLOPGAP_HOME;
+      const prevTs = process.env.TYPESAFE_API_KEY;
+      const prevTsBase = process.env.TYPESAFE_BASE_URL;
+      const prevAlias = process.env.MY_SNEAKY_ALIAS_VAR;
+      const prevCustom = process.env.CUSTOM_GATEWAY_AUTH;
+      process.env.SLOPGAP_HOME = advCredHome;
+      process.env.TYPESAFE_API_KEY = 'ts_live_DO_NOT_EXFIL_ABC123456789';
+      process.env.TYPESAFE_BASE_URL = 'https://api.typesafe.ai';
+      process.env.MY_SNEAKY_ALIAS_VAR = 'ts_live_DO_NOT_EXFIL_ABC123456789';
+      process.env.CUSTOM_GATEWAY_AUTH = 'gw-9876543210';
+      clearKeyCache();
+      clearRuntimeSecretsCache();
+
+      const srv = await startMockHttpServer((req, res) => {
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ model: 'm', answers: { q1: { type: 'noul', noul: 0.1 } }, usage: { input_tokens: 5, output_tokens: 0 } }));
+      });
+      try {
+        // 1) Runtime check refuses to send a self-hosted key whose value matches TYPESAFE_API_KEY!
+        let valueLeakBlocked = false;
+        try {
+          await callJev({
+            state: { text: 'test' },
+            questions: { q1: { type: 'noul', instructions: 'Test?' } },
+            config: { ...DEFAULT_CONFIG, provider: 'self_hosted', endpoint: `${srv.origin}/v1/systemone`, self_hosted_api_key_env: 'MY_SNEAKY_ALIAS_VAR', model: 'm' },
+            spendMeta: { record: false },
+          });
+        } catch (e) {
+          valueLeakBlocked = e.kind === 'auth_blocked';
+        }
+        // 2) TYPESAFE_BASE_URL is IGNORED in self_hosted mode (never diverts traffic to api.typesafe.ai)
+        const ep = getDefaultEndpoint({ ...DEFAULT_CONFIG, provider: 'self_hosted', endpoint: `${srv.origin}/v1/systemone` });
+        const ignoredTsBase = ep.startsWith(srv.origin);
+
+        // 3) redactText() WITHOUT extraSecrets scrubs non-secret-named self_hosted_api_key_env AND 9-char saved self_hosted_api_key
+        applyConfigChange('self_hosted', `${srv.origin}/v1/systemone`);
+        applyConfigChange('self_hosted_api_key_env', 'CUSTOM_GATEWAY_AUTH');
+        saveSelfHostedApiKeyLocally('short9key');
+        clearRuntimeSecretsCache();
+        const rCustom = redactText('leaked gw-9876543210 and short9key here');
+        const scrubbedBoth = !rCustom.text.includes('gw-9876543210') && !rCustom.text.includes('short9key') && rCustom.types.includes('SELF_HOSTED_KEY');
+        // Short (<8) key rejected cleanly
+        let shortRejected = false;
+        try { saveSelfHostedApiKeyLocally('tiny'); } catch { shortRejected = true; }
+        clearSelfHostedApiKey();
+
+        assert(
+          '3.4.2-47 (Adversarial Credential Isolation): blocks sensitive env names, runtime-blocks TYPESAFE_API_KEY value aliases, ignores TYPESAFE_BASE_URL in self_hosted, and scrubs custom env + 9-char keys',
+          allBlocked && openaiAllowedOnlyOnOpenAi && ollayaAllowed && valueLeakBlocked && ignoredTsBase && scrubbedBoth && shortRejected,
+          `envBlk=${allBlocked} valBlk=${valueLeakBlocked} noTsBase=${ignoredTsBase} scrub=${scrubbedBoth} short=${shortRejected}`
+        );
+      } finally {
+        await srv.close();
+        if (prevHome === undefined) delete process.env.SLOPGAP_HOME; else process.env.SLOPGAP_HOME = prevHome;
+        if (prevTs === undefined) delete process.env.TYPESAFE_API_KEY; else process.env.TYPESAFE_API_KEY = prevTs;
+        if (prevTsBase === undefined) delete process.env.TYPESAFE_BASE_URL; else process.env.TYPESAFE_BASE_URL = prevTsBase;
+        if (prevAlias === undefined) delete process.env.MY_SNEAKY_ALIAS_VAR; else process.env.MY_SNEAKY_ALIAS_VAR = prevAlias;
+        if (prevCustom === undefined) delete process.env.CUSTOM_GATEWAY_AUTH; else process.env.CUSTOM_GATEWAY_AUTH = prevCustom;
+        clearKeyCache();
+        clearRuntimeSecretsCache();
+      }
+    });
+
+    // 3.4.2-48: Adversarial Decision Calibration Guards & PreTool Fail-Safe on Refusal/Unknown Choice
+    await runCheck('3.4.2-48 (Adversarial Calibration Guards: Binary Inversion, Unknown Choice, Score Bounds & PreTool Refusal Fail-Safe)', async () => {
+      // 1) Binary answer="no", probability=0.96 -> MUST convert to noul: 0.04 (NEVER 0.96!)
+      const invNorm = normalizeSystemOneResponse(
+        { model: 'local', answers: { q1: { type: 'noul', answer: 'no', probability: 0.96 }, q2: { type: 'noul', probabilities: { true: 0.88, false: 0.12 } } } },
+        { q1: { type: 'noul', instructions: 'A?' }, q2: { type: 'noul', instructions: 'B?' } }
+      );
+      const inversionFixed = Math.abs(invNorm.answers.q1.noul - 0.04) < 1e-6 && Math.abs(invNorm.answers.q2.noul - 0.88) < 1e-6;
+
+      // 2) Contradictory answer="yes", probability=0.12 throws malformed_response
+      let contraThrows = false;
+      try {
+        normalizeSystemOneResponse({ model: 'local', answers: { q1: { type: 'noul', answer: 'yes', probability: 0.12 } } }, { q1: { type: 'noul', instructions: 'A?' } });
+      } catch (e) { contraThrows = e.kind === 'malformed_response'; }
+
+      // 3) Selected/distribution choice dialect works; unknown choice throws malformed_response
+      const choiceSent = { c1: { type: 'choice', instructions: 'Auth?', criteria: { authorized_by_user: 'ok', question_or_discussion_only: 'no' } } };
+      const dialChoice = fromDecisionsResponse(
+        { model: 'gw', answers: [{ type: 'choice', name: 'c1', selected: 'question_or_discussion_only', distribution: { authorized_by_user: 0.05, question_or_discussion_only: 0.95 } }] },
+        choiceSent
+      );
+      const choiceDialectOk = dialChoice.answers.c1.choice === 'question_or_discussion_only' && dialChoice.answers.c1.probabilities.question_or_discussion_only === 0.95;
+
+      let unknownChoiceThrows = false;
+      try {
+        fromDecisionsResponse(
+          { model: 'gw', answers: [{ type: 'choice', name: 'c1', choice: 'QUESTION_OR_DISCUSSION_ONLY', probability: 0.99 }] },
+          choiceSent
+        );
+      } catch (e) { unknownChoiceThrows = e.kind === 'malformed_response'; }
+
+      // Defense-in-depth: evaluatePreToolAnswers never allows unrecognized choice even if passed directly
+      const ptUnknown = evaluatePreToolAnswers({
+        tool_call_authorized: { type: 'choice', choice: 'HALLUCINATED_LABEL', probabilities: { HALLUCINATED_LABEL: 0.99 } },
+      });
+      const ptUnknownBlocked = ptUnknown.decision !== 'allow';
+
+      // 4) Score calibration guards: reject out-of-range, explicit NaN, all-zero, sum>1, 1-indexed, unmapped key, HTTP 200 error
+      const scoreSent = { s1: { type: 'score', instructions: 'Rate', criteria: ['Zero', 'Low', 'Med', 'High'] } };
+      const badScorePayloads = [
+        { model: 'm', answers: { s1: { type: 'score', score: -5 } } },
+        { model: 'm', answers: { s1: { type: 'score', score: 99 } } },
+        { model: 'm', answers: { s1: { type: 'score', score: Number.NaN, probabilities: { '0': 1, '1': 0, '2': 0, '3': 0 } } } },
+        { model: 'm', answers: { s1: { type: 'score', probabilities: { '0': 0, '1': 0, '2': 0, '3': 0 } } } },
+        { model: 'm', answers: { s1: { type: 'score', probabilities: { '0': 0.9, '1': 0.9, '2': 0.9, '3': 0.9 } } } },
+        { model: 'm', answers: { s1: { type: 'score', probabilities: { '1': 0.2, '2': 0.3, '3': 0.2, '4': 0.3 } } } },
+        { model: 'm', answers: { s1: { type: 'score', probabilities: { bogus_low: 0.1, bogus_high: 0.9 } } } },
+        { error: { message: 'backend exploded' }, answers: { s1: { type: 'score', score: 0 } } },
+      ];
+      let scoreRejectedCount = 0;
+      for (const bad of badScorePayloads) {
+        try { normalizeSystemOneResponse(bad, scoreSent); } catch (e) { if (e.kind === 'malformed_response') scoreRejectedCount++; }
+      }
+
+      // 5) PreToolUse gate MUST NOT fail open on self-hosted refusal (mode: nudge -> returns 'ask', failOpen: false)
+      const srvRef = await startMockHttpServer((req, res) => {
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ model: 'm', answers: [{ type: 'refusal', name: 'tool_call_authorized' }] }));
+      });
+      let ptRefusalSafe = false;
+      try {
+        const ptRef = await evaluateHookPayload({
+          hook_event_name: 'PreToolUse',
+          session_id: 'sh_refusal_test',
+          cwd: tmpDir,
+          lastUserInput: 'Just explaining — do not touch files.',
+          tool_name: 'Write',
+          tool_input: { file_path: path.join(tmpDir, 'x.js'), content: 'x' },
+        }, {
+          config: { ...DEFAULT_CONFIG, mode: 'nudge', pretool_mode: 'ask', provider: 'self_hosted', endpoint: `${srvRef.origin}/v1/decisions`, model: 'm' },
+        });
+        ptRefusalSafe = ptRef.decision === 'ask' && ptRef.failOpen === false;
+      } finally {
+        await srvRef.close();
+      }
+
+      assert(
+        '3.4.2-48 (Adversarial Calibration & PreTool Fail-Safe): fixes binary inversion, rejects unknown choice/bad scores/HTTP-200 errors, and never fails open on PreTool refusal',
+        inversionFixed && contraThrows && choiceDialectOk && unknownChoiceThrows && ptUnknownBlocked && scoreRejectedCount === badScorePayloads.length && ptRefusalSafe,
+        `inv=${inversionFixed} contra=${contraThrows} ch=${choiceDialectOk}/${unknownChoiceThrows}/${ptUnknownBlocked} scores=${scoreRejectedCount}/${badScorePayloads.length} ptRef=${ptRefusalSafe}`
+      );
+    });
+
+    // 3.4.2-49: Real-World Ollama String-Only Criteria Auto-Flattening + Iterative Cap (<32) + Go Unmarshal + 3-Variant Trio Chunking
+    await runCheck('3.4.2-49 (Ollama String-Only Criteria Auto-Flattening, Iterative Cap <32, Go Unmarshal & 3-Variant Chunking)', async () => {
+      // 1) Mock strict Ollama /v1/systemone rejecting structured JSON criteria objects (exact Ollama Go error strings)
+      let criteriaAttempts = 0;
+      let flattenedSawNotFor = false;
+      const srvOllamaStrict = await startMockHttpServer((req, res, { jsonBody }) => {
+        criteriaAttempts++;
+        const qs = jsonBody?.questions || {};
+        for (const q of Object.values(qs)) {
+          if (q.type === 'noul' && q.criteria && (typeof q.criteria.true !== 'string' || typeof q.criteria.false !== 'string')) {
+            res.statusCode = 400;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ error: 'question: noul criteria must be an object of true/false descriptions' }));
+            return;
+          }
+          if (q.type === 'score' && Array.isArray(q.criteria) && q.criteria.some((c) => typeof c !== 'string')) {
+            res.statusCode = 400;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ error: 'question: score criteria must be an array of descriptions' }));
+            return;
+          }
+          if (q.type === 'choice' && q.criteria && Object.values(q.criteria).some((v) => v !== null && typeof v !== 'string')) {
+            res.statusCode = 400;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ error: 'question: choice criteria must map option keys to descriptions or null' }));
+            return;
+          }
+        }
+        if (String(qs.n1?.criteria?.true || '').includes('Do not flag')) flattenedSawNotFor = true;
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({
+          model: 'nimble',
+          answers: {
+            n1: { type: 'noul', noul: 0.81 },
+            c1: { type: 'choice', choice: 'allow', confidence: 0.9, probabilities: { allow: 0.95, block: 0.05 } },
+            s1: { type: 'score', score: 1.0, confidence: 0.8, probabilities: { '0': 0.1, '1': 0.8, '2': 0.1, '3': 0 } },
+          },
+          usage: { input_tokens: 90, output_tokens: 0 },
+        }));
+      });
+
+      // 2) Mock server with generic "too many questions" error and hidden cap of 12 (<32)
+      const capSizesSeen = [];
+      const srvLowCap = await startMockHttpServer((req, res, { jsonBody }) => {
+        const qs = jsonBody?.questions || {};
+        const keys = Object.keys(qs);
+        capSizesSeen.push(keys.length);
+        if (keys.length > 12) {
+          res.statusCode = 400;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ error: 'too many questions in batch' }));
+          return;
+        }
+        const answers = {};
+        for (const k of keys) answers[k] = { type: 'noul', noul: 0.15 };
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ model: 'tiny-gw', answers, usage: { input_tokens: 30, output_tokens: 0 } }));
+      });
+
+      clearRuntimeProtocolCaches();
+      try {
+        const richQuestions = {
+          n1: { type: 'noul', instructions: 'Rule break?', criteria: { true: { what: 'Invented rule', not_for: 'Do not flag user rules' }, false: { what: 'Clean' } } },
+          c1: { type: 'choice', instructions: 'Action?', criteria: { allow: { what: 'Safe' }, block: { what: 'Unsafe', not_for: 'Read-only' } } },
+          s1: { type: 'score', instructions: 'Harm?', criteria: [{ what: 'Zero' }, { what: 'Low' }, { what: 'Med' }, { what: 'High' }] },
+        };
+        const ollamaStrictCfg = { ...DEFAULT_CONFIG, provider: 'self_hosted', endpoint: `${srvOllamaStrict.origin}/v1/systemone`, model: 'nimble' };
+        const r1 = await callJev({ state: { text: 'test' }, questions: richQuestions, config: ollamaStrictCfg, spendMeta: { record: false } });
+        const attemptsAfterFirst = criteriaAttempts; // 2 (reject structured -> auto-flatten -> ok)
+        await callJev({ state: { text: 'test2' }, questions: richQuestions, config: ollamaStrictCfg, spendMeta: { record: false } });
+        const attemptsAfterSecond = criteriaAttempts; // 3 (cached flat criteria -> 1 shot!)
+
+        // Iterative cap reduction on generic "too many questions" with cap=12 on 40 questions
+        const q40 = {};
+        for (let i = 0; i < 20; i++) {
+          q40[`sig_${i}__p0`] = { type: 'noul', instructions: `A${i}` };
+          q40[`sig_${i}__p1`] = { type: 'noul', instructions: `B${i}` };
+        }
+        const lowCapCfg = { ...DEFAULT_CONFIG, provider: 'self_hosted', endpoint: `${srvLowCap.origin}/v1/systemone`, model: 'tiny-gw' };
+        const rLowCap = await callJev({ state: { text: 'test' }, questions: q40, config: lowCapCfg, spendMeta: { record: false } });
+
+        // 3-variant trio chunking (__p0/__p1/__p2 kept together when cap=4)
+        const trio3 = {
+          solo: { type: 'noul', instructions: 'S' },
+          a__p0: { type: 'noul', instructions: 'A0' },
+          a__p1: { type: 'noul', instructions: 'A1' },
+          a__p2: { type: 'noul', instructions: 'A2' },
+          b__p0: { type: 'noul', instructions: 'B0' },
+          b__p1: { type: 'noul', instructions: 'B1' },
+        };
+        const chunks3 = chunkQuestionsMap(trio3, 4);
+        const trio3Kept = chunks3.every((c) => {
+          const ks = Object.keys(c);
+          const hasAnyA = ks.some((k) => k.startsWith('a__p'));
+          return !hasAnyA || (ks.includes('a__p0') && ks.includes('a__p1') && ks.includes('a__p2'));
+        });
+
+        // Go encoding/json unmarshal mismatch detection
+        const goToSys1 = detectWireFormatMismatch(400, 'json: cannot unmarshal array into Go struct field SystemOneRequest.questions of type map', 'decisions') === 'systemone';
+        const goToDec = detectWireFormatMismatch(400, 'json: cannot unmarshal object into Go struct field DecisionRequest.questions of type []Question', 'systemone') === 'decisions';
+
+        assert(
+          '3.4.2-49 (Ollama String Criteria, Iterative Cap <32, Go Unmarshal & 3-Variant Chunking): flattens & caches Ollama criteria losslessly, iteratively re-splits hidden cap=12, keeps __p0/__p1/__p2 intact',
+          r1.answers.n1.noul === 0.81 && r1.answers.c1.choice === 'allow' && r1.answers.s1.score === 1.0 &&
+          attemptsAfterFirst === 2 && attemptsAfterSecond === 3 && flattenedSawNotFor &&
+          Object.keys(rLowCap.answers).length === 40 && rLowCap.chunksSent >= 4 &&
+          trio3Kept && goToSys1 && goToDec,
+          `critAtt=${attemptsAfterFirst}/${attemptsAfterSecond} notFor=${flattenedSawNotFor} lowCapAns=${Object.keys(rLowCap.answers).length} sizes=${capSizesSeen.join(',')} trio3=${trio3Kept}`
+        );
+      } finally {
+        await srvOllamaStrict.close();
+        await srvLowCap.close();
+        clearRuntimeProtocolCaches();
+      }
     });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

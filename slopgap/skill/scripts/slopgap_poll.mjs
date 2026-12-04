@@ -52,6 +52,7 @@ import {
   isJevOff,
   isPrivateOrLocalHost,
   isSelfHostedProvider,
+  isTypesafeHost,
   JEV_SPEND_LEVELS,
   loadConfig,
   normalizeApiFormat,
@@ -1699,13 +1700,13 @@ export async function judgeUnit({
       const safePayload = scrubWithActiveKey({
         ts: new Date().toISOString(), member_id: memberId, role, steps: meta.steps,
         verdict: evaluation.verdict, signal_cards: evaluation.signalCards, digest_hits: digestHits, calls: callRecords,
-      }).value;
+      }, config).value;
       appendJsonl(alertPayloadsPath, safePayload);
     } catch { /* non-fatal */ }
   }
 
   return {
-    steps: meta.steps, dryRun: false, model: callRecords[0]?.model || getDefaultModel(),
+    steps: meta.steps, dryRun: false, model: callRecords[0]?.model || getDefaultModel(config),
     requestIds: callRecords.map((c) => c.requestId).filter(Boolean),
     callsMade: callRecords.length, callNames: callRecords.map((c) => c.id), tiebreaksTriggered,
     usedLongContext, questionCount: totalQuestions, lintIssues, deterministicFlags: detFlags, digestHits, updatedLedger,
@@ -1898,7 +1899,15 @@ function runConfig(opts) {
   const activeKeyInfo = getApiKeyStatus({ config: cfg });
   console.log(`  Preset            ${th.orangeBold(cfg.preset)} ${th.muted('(balanced | strict | relaxed)')}`);
   console.log(`  Backend Provider  ${selfHosted ? th.orangeBold('self_hosted') : th.white('typesafe (default online JEV)')} ${th.muted('(typesafe | self_hosted)')}`);
-  console.log(`  Endpoint          ${th.muted(cfg.endpoint)}`);
+  const effectiveEndpointDisp = (() => {
+    try {
+      const effEp = getDefaultEndpoint(cfg);
+      return effEp !== cfg.endpoint ? `${effEp} (env override; config.json: ${cfg.endpoint || '(unset)'})` : effEp;
+    } catch (e) {
+      return `${cfg.endpoint || '(unset)'} [INVALID: ${e.message}]`;
+    }
+  })();
+  console.log(`  Endpoint          ${th.muted(effectiveEndpointDisp)}`);
   console.log(`  API Wire Format   ${th.white(normalizeApiFormat(cfg.api_format))} ${th.muted('(auto | systemone | decisions)')}`);
   console.log(`  Pinned Model      ${th.white(cfg.model)}`);
   if (selfHosted || cfg.max_questions_per_call > 0 || cfg.request_timeout_ms > 0 || cfg.max_in_flight !== 4 || cfg.self_hosted_api_key_env) {
@@ -2117,25 +2126,31 @@ function runEnforcementMode(opts) {
 function runPrivacy(opts) {
   const cfg = loadConfig();
   const selfHosted = isSelfHostedProvider(cfg);
-  const activeEndpoint = (() => { try { return getDefaultEndpoint(cfg); } catch { return cfg.endpoint; } })();
-  const endpointHost = (() => { try { return new URL(activeEndpoint).hostname; } catch { return ''; } })();
-  const isLocalHost = selfHosted && isPrivateOrLocalHost(endpointHost);
+  let endpointError = '';
+  const activeEndpoint = (() => {
+    try { return getDefaultEndpoint(cfg); } catch (e) { endpointError = e.message; return cfg.endpoint || ''; }
+  })();
+  const endpointHost = (() => { try { return activeEndpoint ? new URL(activeEndpoint).hostname : ''; } catch { return ''; } })();
+  const endpointPath = (() => { try { return activeEndpoint ? new URL(activeEndpoint).pathname : '/v1/systemone'; } catch { return '/v1/systemone'; } })();
+  const endpointIsTypesafe = Boolean(endpointHost && isTypesafeHost(endpointHost));
+  const isLocalHost = selfHosted && Boolean(endpointHost) && isPrivateOrLocalHost(endpointHost);
   const typesafePolicy = 'TypeSafe Privacy Policy (https://typesafe.ai/legal/privacy-policy): states TypeSafe will not train models on your inputs, retains personal data as reasonably necessary to provide its services (zero data retention is enterprise-only), and deletes it on request.';
   const payload = {
     tracks_user_data: false,
     analytics_or_telemetry: false,
     third_party_dependencies: 0,
     provider: normalizeProvider(cfg.provider),
-    active_endpoint: activeEndpoint,
+    active_endpoint: activeEndpoint || '(unset / invalid)',
+    ...(endpointError ? { endpoint_error: endpointError } : {}),
     api_format: normalizeApiFormat(cfg.api_format),
-    live_checks_send_session_excerpts_to_typesafe: !selfHosted,
+    live_checks_send_session_excerpts_to_typesafe: endpointIsTypesafe,
     self_hosted_local_only: isLocalHost,
     typesafe_policy_summary: typesafePolicy,
     outbound_destinations: [
       selfHosted
         ? {
-          host: activeEndpoint,
-          endpoints: ['GET /v1/models (optional)', `POST ${new URL(activeEndpoint).pathname}`],
+          host: activeEndpoint || '(unset / invalid — fails closed)',
+          endpoints: ['GET /v1/models (optional)', `POST ${endpointPath}`],
           purpose: 'User-configured self-hosted System One / Decisions evaluation using secret-redacted scoped session excerpts (TYPESAFE_API_KEY is never sent here; skipped completely in --dry-run mode).',
         }
         : {
@@ -2224,6 +2239,12 @@ async function runSetup() {
       if (rawKey) {
         const saved = saveSelfHostedApiKeyLocally(rawKey);
         console.log(`  ${th.orangeBold('Saved!')} Stored locally at: ${saved.storedIn}`);
+        const envShadow = (cfg.self_hosted_api_key_env && process.env[cfg.self_hosted_api_key_env])
+          ? cfg.self_hosted_api_key_env
+          : (process.env.SLOPGAP_SELF_HOSTED_API_KEY ? 'SLOPGAP_SELF_HOSTED_API_KEY' : '');
+        if (envShadow) {
+          console.log(`  ${th.magBold('Note:')} Environment variable "${envShadow}" is currently set and takes precedence over credentials.json until cleared or unset.`);
+        }
       }
       console.log(`  Testing live connection & 1-question decision probe against ${cfg.endpoint} ...`);
       const st = await checkAccountStatus({ probe: true, config: cfg });
@@ -3387,7 +3408,7 @@ async function runStatefulPoll(opts, { captureOutput = false } = {}) {
         gentleNudgeTemplate: gentleNudgeDirective.templateText || null,
         warningPolicy: verbosity, contractInvalid: isInvalidMissionContract(contract),
         requirementExtractNeeded: reqExtractStatus,
-        jevUnavailable: hadApiError ? firstApiErrorMsg : null,
+        jevUnavailable: hadApiError ? scrubWithActiveKey(firstApiErrorMsg, cfg).text : null,
         outageAlert, consecutiveIdlePolls: cursors.consecutive_idle_polls,
         openWarnings: warnSummary, openWatchItems: watchItemsSummary, totalInputTokens, memberReports, wakeRecommended,
       }, null, 2));
@@ -3404,7 +3425,7 @@ async function runStatefulPoll(opts, { captureOutput = false } = {}) {
       + `${watchCapReached ? th.magBold(' | WATCH_CAP_REACHED') : ''}`
     );
     if (hadApiError) {
-      emit(th.magBold(`JEV_UNAVAILABLE: ${redactText(firstApiErrorMsg).text} — offline deterministic watch digest & provenance checks still ran below.`));
+      emit(th.magBold(`JEV_UNAVAILABLE: ${scrubWithActiveKey(firstApiErrorMsg, cfg).text} — offline deterministic watch digest & provenance checks still ran below.`));
     }
     if (contractRebuiltNote) emit(`CONTRACT_REBUILT: ${contractRebuiltNote}`);
     const activeCoreGoal = String(contract.core_goal || '').trim();
@@ -3441,8 +3462,9 @@ async function runStatefulPoll(opts, { captureOutput = false } = {}) {
         emojisOn: cfg.emojis !== false,
         config: cfg,
       });
+      const stopIsZeroSelfHosted = isSelfHostedProvider(cfg) && getEffectiveSpendRateUsd(cfg) === 0;
       emit(`RUN_JEV_SPEND_SETTING: ${stopPgcr.jevSpendLabel} (${stopPgcr.jevSpendChecks} checks${stopPgcr.jevSpendLevel === 'off' ? ' · no calls out' : ''})`);
-      emit(`RUN_ESTIMATED_SPEND_USD: ${stopPgcr.runInputTokens === 0 ? '$0.0000 USD' : `~${formatUsd(stopPgcr.runSpendUsd)} USD`} (${formatNum(stopPgcr.runInputTokens)} in_tok · ${stopPgcr.jevDecisions} calls)`);
+      emit(`RUN_ESTIMATED_SPEND_USD: ${stopIsZeroSelfHosted ? '$0.0000 USD (self-hosted)' : (stopPgcr.runInputTokens === 0 ? '$0.0000 USD' : `~${formatUsd(stopPgcr.runSpendUsd)} USD`)} (${formatNum(stopPgcr.runInputTokens)} in_tok · ${stopPgcr.jevDecisions} calls)`);
     }
     const emojisOn = cfg.emojis !== false;
     if (cursors.poll_count === 1 || opts.showStartBanner) {
@@ -3458,6 +3480,7 @@ async function runStatefulPoll(opts, { captureOutput = false } = {}) {
         ? (cfg.mode === 'monitor' ? 'ON' : `ON (${cfg.mode} / ${cfg.pretool_mode})`)
         : 'OFF';
       const deleteGuardStatus = hooks.delete_guard?.statusText || 'OFF';
+      const activeBannerEndpoint = (() => { try { return getDefaultEndpoint(cfg); } catch { return cfg.endpoint || '(unset)'; } })();
       const jevStatus = isJevOff(cfg)
         ? `OFF (JEV OFF — zero outbound API calls; offline deterministic Watch Digest & provenance only)`
         : opts.dryRun
@@ -3467,7 +3490,7 @@ async function runStatefulPoll(opts, { captureOutput = false } = {}) {
             : hadApiError
               ? `API ERROR (${jevModelName} — check /slopgap status)`
               : selfHosted
-                ? `${emojisOn ? '✅ ' : ''}LIVE (Self-hosted · ${jevModelName} · ${cfg.endpoint} · format: ${normalizeApiFormat(cfg.api_format)})`
+                ? `${emojisOn ? '✅ ' : ''}LIVE (Self-hosted · ${jevModelName} · ${activeBannerEndpoint} · format: ${normalizeApiFormat(cfg.api_format)})`
                 : `${emojisOn ? '✅ ' : ''}LIVE (${jevModelName}, API key connected)`;
       emit('START_BANNER_BEGIN');
       emit(formatStartOfRunBlock(cfg, {
@@ -3582,8 +3605,9 @@ async function runStatefulPoll(opts, { captureOutput = false } = {}) {
           : `ZERO EMOJIS — === END-OF-RUN REVIEW === ${incompleteHeadlineHint ? `opening with "${incompleteHeadlineHint}" listing every incomplete item, then ` : ''}with 4 sections (Flagged Items [5/5]..[1/5], Follow-Up Watch Items with Skipped/Missed count and missed DRIFT items duplicated & labeled "(duplicated from Flagged Items above)", Unsure Items, Agent Completed) + print PGCR_SCOREBOARD_BEGIN..END verbatim LAST inside a text code block (fill AGENT BEHAVIOR RANK; NEVER truncate ALL JEV FLAGS)`);
       emit(th.orangeBold(`COMPLETION_AUDIT_REQUIRED: Lead claimed completion or handed back control — run END STEP review comparing starting prompt + all user notes + WATCH_ITEMS_TO_VERIFY against final output & deliverables (${scaleHint}).`));
       emit('COMPLETION_AUDIT_BRIEF_BEGIN');
+      const endIsZeroSelfHosted = isSelfHostedProvider(cfg) && getEffectiveSpendRateUsd(cfg) === 0;
       emit(`RUN_JEV_SPEND_SETTING: ${pgcr.jevSpendLabel} (${pgcr.jevSpendChecks} checks${pgcr.jevSpendLevel === 'off' ? ' · no calls out' : ''})`);
-      emit(`RUN_ESTIMATED_SPEND_USD: ${pgcr.runInputTokens === 0 ? '$0.0000 USD' : `~${formatUsd(pgcr.runSpendUsd)} USD`} (${formatNum(pgcr.runInputTokens)} in_tok · ${pgcr.jevDecisions} calls)`);
+      emit(`RUN_ESTIMATED_SPEND_USD: ${endIsZeroSelfHosted ? '$0.0000 USD (self-hosted)' : (pgcr.runInputTokens === 0 ? '$0.0000 USD' : `~${formatUsd(pgcr.runSpendUsd)} USD`)} (${formatNum(pgcr.runInputTokens)} in_tok · ${pgcr.jevDecisions} calls)`);
       emit(`END_AUDIT_FINISH_NUDGES_SENT: ${finishNudgesSent}`);
       if (reportedIncompleteFinal.count > 0) {
         emit(`REPORTED_INCOMPLETE_BANNER: ${incompleteHeadlineHint}`);

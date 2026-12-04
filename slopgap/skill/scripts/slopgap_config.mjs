@@ -600,40 +600,133 @@ function deepClone(obj) {
   return JSON.parse(JSON.stringify(obj));
 }
 
-export function isTypesafeHost(hostname) {
-  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
-  return host === 'api.typesafe.ai' || host.endsWith('.typesafe.ai');
+function normalizeHostname(hostname) {
+  return String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
 }
 
-export function isLoopbackHost(hostname) {
-  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
-  if (host === 'localhost' || host === '::1' || host === '0:0:0:0:0:0:0:1' || host.endsWith('.localhost')) return true;
-  if (/^127\.(?:\d{1,3}\.){2}\d{1,3}$/.test(host)) {
-    return host.split('.').every((oct) => Number(oct) >= 0 && Number(oct) <= 255);
+function parseIpv4Octets(hostname) {
+  const host = normalizeHostname(hostname);
+  if (!host) return null;
+  const m4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (m4) {
+    const octs = m4.slice(1).map(Number);
+    return octs.every((n) => n >= 0 && n <= 255) ? octs : null;
+  }
+  // IPv4-mapped IPv6 (WHATWG new URL canonicalizes [::ffff:127.0.0.1] -> ::ffff:7f00:1)
+  const m6hex = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
+  if (m6hex) {
+    const hi = parseInt(m6hex[1], 16);
+    const lo = parseInt(m6hex[2], 16);
+    return [(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff];
+  }
+  const m6dot = host.match(/^::ffff:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/i);
+  if (m6dot) {
+    const octs = m6dot.slice(1).map(Number);
+    return octs.every((n) => n >= 0 && n <= 255) ? octs : null;
+  }
+  return null;
+}
+
+const BLOCKED_METADATA_HOSTS = new Set([
+  'metadata.google.internal',
+  'metadata.goog',
+  'metadata',
+  'instance-data',
+  'metadata.azure.internal',
+  'metadata.azure.com',
+  'metadata.aws.internal',
+]);
+
+// Unconditionally blocks cloud instance metadata endpoints & unspecified/link-local SSRF targets
+// across BOTH HTTP and HTTPS regardless of allow_insecure_http or provider mode.
+export function isBlockedMetadataOrReservedHost(hostname) {
+  const host = normalizeHostname(hostname);
+  if (!host) return true;
+  if (BLOCKED_METADATA_HOSTS.has(host)) return true;
+  const octs = parseIpv4Octets(host);
+  if (octs) {
+    const [a, b, c, d] = octs;
+    if (a === 169 && b === 254) return true; // AWS/GCP/Azure/DO/Oracle IMDS + ECS 169.254.170.2
+    if (a === 0) return true; // 0.0.0.0/8 unspecified/local-route
+    if (a === 100 && b === 100 && c === 100 && d === 200) return true; // Alibaba Cloud IMDS
+    return false;
+  }
+  if (host.includes(':')) {
+    if (host === '::' || host === '0:0:0:0:0:0:0:0') return true;
+    if (host === 'fd00:ec2::254' || host === 'fd00:ec2:0:0:0:0:0:254') return true; // AWS IPv6 IMDS
+    if (/^fe[89ab][0-9a-f]:/i.test(host)) return true; // IPv6 link-local fe80::/10
   }
   return false;
 }
 
+const BLOCKED_SELF_HOSTED_KEY_ENV_RE = /^(?:TYPESAFE(?:_AI)?_.*|ANTHROPIC_.*|CLAUDE_.*|ANTIGRAVITY_.*|AWS_.*|GITHUB_TOKEN|GH_TOKEN|GITLAB_TOKEN|NPM_TOKEN|PYPI_TOKEN|STRIPE_.*|SLACK_.*|GEMINI_API_KEY|GOOGLE_.*|DATABASE_URL|PGPASSWORD|DB_PASS.*|SSH_.*|DOCKER_.*|KUBECONFIG|AZURE_.*|GCP_.*)$/i;
+const RAW_SECRET_PREFIX_RE = /^(?:sk-|sk_live_|sk_test_|rk_live_|pk_live_|ts_live_|ts_test_|tslive_|typesafe_|hf_|ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|gsk_|npm_|r8_|lin_api_|whsec_|AIza|AKIA|ASIA|AIDA|AROA|eyJ)/i;
+
+// Validates an environment variable NAME for self_hosted_api_key_env.
+// Blocks raw secret values, TypeSafe keys, and unrelated sensitive cloud/infra credentials.
+export function validateSelfHostedKeyEnvName(rawName, { targetHost = '', allowOpenAiPendingHost = false } = {}) {
+  const val = String(rawName || '').trim();
+  if (!val) return { ok: true, name: '' };
+  if (!/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(val) || RAW_SECRET_PREFIX_RE.test(val)) {
+    return {
+      ok: false,
+      reason: 'self_hosted_api_key_env must be an environment variable NAME (e.g. OLLAYA_API_KEY or LITELLM_API_KEY), NEVER a raw API key value.',
+    };
+  }
+  if (BLOCKED_SELF_HOSTED_KEY_ENV_RE.test(val)) {
+    return {
+      ok: false,
+      reason: `Blocked sensitive environment variable "${val}" in self_hosted_api_key_env to prevent credential exfiltration. Use a dedicated variable (e.g. OLLAYA_API_KEY, LITELLM_API_KEY, BIFROST_API_KEY, or SLOPGAP_SELF_HOSTED_API_KEY).`,
+    };
+  }
+  if (/^OPENAI_API_KEY$/i.test(val) && !allowOpenAiPendingHost) {
+    const normHost = normalizeHostname(targetHost);
+    if (normHost !== 'api.openai.com') {
+      return {
+        ok: false,
+        reason: `Blocked "OPENAI_API_KEY" for host "${normHost || '(unset)'}". OPENAI_API_KEY may only be bound when targeting https://api.openai.com/v1/decisions.`,
+      };
+    }
+  }
+  return { ok: true, name: val };
+}
+
+export function isTypesafeHost(hostname) {
+  const host = normalizeHostname(hostname);
+  return host === 'api.typesafe.ai' || host.endsWith('.typesafe.ai');
+}
+
+export function isExactLocalLoopbackHost(hostname) {
+  const host = normalizeHostname(hostname);
+  if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '0:0:0:0:0:0:0:1') return true;
+  const octs = parseIpv4Octets(host);
+  return Boolean(octs && octs[0] === 127 && octs[1] === 0 && octs[2] === 0 && octs[3] === 1);
+}
+
+export function isLoopbackHost(hostname) {
+  const host = normalizeHostname(hostname);
+  if (host === 'localhost' || host === '::1' || host === '0:0:0:0:0:0:0:1' || host.endsWith('.localhost')) return true;
+  const octs = parseIpv4Octets(host);
+  return Boolean(octs && octs[0] === 127);
+}
+
 export function isPrivateOrLocalHost(hostname) {
-  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
-  if (!host) return false;
+  const host = normalizeHostname(hostname);
+  if (!host || isBlockedMetadataOrReservedHost(host)) return false;
   if (isLoopbackHost(host)) return true;
-  // IPv4 private / CGNAT (Tailscale 100.64.0.0/10) / link-local
-  const m4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (m4) {
-    const octs = m4.slice(1).map(Number);
-    if (octs.some((n) => n < 0 || n > 255)) return false;
+  // IPv4 private (RFC1918) & CGNAT (Tailscale 100.64.0.0/10) — link-local 169.254/16 explicitly excluded
+  const octs = parseIpv4Octets(host);
+  if (octs) {
     const [a, b] = octs;
     if (a === 10) return true;
     if (a === 172 && b >= 16 && b <= 31) return true;
     if (a === 192 && b === 168) return true;
     if (a === 100 && b >= 64 && b <= 127) return true;
-    if (a === 169 && b === 254) return true;
     return false;
   }
-  // IPv6 ULA (fc00::/7) or link-local (fe80::/10)
+  // IPv6 ULA (fc00::/7) strictly requiring 4-hex-digit first hextet (excludes [fc::1] = 00fc::1 and fd00:ec2::254)
   if (host.includes(':')) {
-    return /^(?:fc|fd|fe[89ab])/i.test(host);
+    return /^(?:fc|fd)[0-9a-f]{2}:/i.test(host);
   }
   // Local/LAN/Tailscale DNS suffixes or single-label Docker/LAN hostnames (e.g. "ollaya", "litellm")
   if (/\.(?:local|internal|lan|home|home\.arpa|ts\.net|localdomain)$/.test(host)) return true;
@@ -644,6 +737,7 @@ export function isPrivateOrLocalHost(hostname) {
 export function normalizeDecisionEndpoint(rawUrl, { apiFormat = 'auto' } = {}) {
   const s = String(rawUrl || '').trim();
   const u = new URL(s);
+  u.hash = '';
   const fmt = normalizeApiFormat(apiFormat);
   const defaultSuffix = fmt === 'decisions' ? '/v1/decisions' : '/v1/systemone';
   const pathname = u.pathname || '/';
@@ -658,8 +752,10 @@ export function normalizeDecisionEndpoint(rawUrl, { apiFormat = 'auto' } = {}) {
 }
 
 export function deriveModelsUrl(endpoint = DEFAULT_TYPESAFE_ENDPOINT) {
+  const raw = String(endpoint || '').trim();
+  if (!raw) return null;
   try {
-    const u = new URL(String(endpoint || DEFAULT_TYPESAFE_ENDPOINT));
+    const u = new URL(raw);
     if (/\/(?:systemone|decisions|decide)\/?$/i.test(u.pathname)) {
       u.pathname = u.pathname.replace(/\/(?:systemone|decisions|decide)\/?$/i, '/models');
       u.search = '';
@@ -668,7 +764,7 @@ export function deriveModelsUrl(endpoint = DEFAULT_TYPESAFE_ENDPOINT) {
     }
     return `${u.origin}/v1/models`;
   } catch {
-    return 'https://api.typesafe.ai/v1/models';
+    return null;
   }
 }
 
@@ -686,10 +782,22 @@ export function validateEndpoint(rawUrl, options = {}) {
   if (u.username || u.password) {
     throw new Error('Blocked endpoint URL with embedded credentials. Use self_hosted_api_key_env or local credential storage instead.');
   }
-  const host = u.hostname.toLowerCase();
+  if (u.hash) {
+    throw new Error('Blocked endpoint URL containing a #fragment. Remove the fragment and retry.');
+  }
+  if (u.search && /(?:^|[?&])(?:api[_-]?key|key|token|secret|auth|password|passwd|access_token)=/i.test(u.search)) {
+    throw new Error('Blocked endpoint URL containing a credential query parameter (?api_key=/token=/secret=). Use self_hosted_api_key_env or local credential storage instead.');
+  }
+  const host = normalizeHostname(u.hostname);
+  if (isBlockedMetadataOrReservedHost(host)) {
+    throw new Error(`Blocked cloud metadata / reserved host "${host}" (SSRF protection).`);
+  }
   const isTypesafe = isTypesafeHost(host);
   if (isTypesafe && u.protocol !== 'https:') {
     throw new Error(`Blocked HTTP downgrade to "${s}". TypeSafe cloud endpoints must use HTTPS.`);
+  }
+  if (isTypesafe && u.search) {
+    throw new Error('Blocked query parameters on TypeSafe cloud endpoint.');
   }
 
   const provider = normalizeProvider(options?.provider);
@@ -707,7 +815,7 @@ export function validateEndpoint(rawUrl, options = {}) {
 
   const isTypesafeHttps = u.protocol === 'https:' && isTypesafe;
   const allowLocal = process.env.SLOPGAP_ALLOW_LOCAL_ENDPOINT === '1';
-  const isLocal = allowLocal && (u.protocol === 'http:' || u.protocol === 'https:') && isLoopbackHost(host);
+  const isLocal = allowLocal && (u.protocol === 'http:' || u.protocol === 'https:') && isExactLocalLoopbackHost(host);
   if (!isTypesafeHttps && !isLocal) {
     throw new Error(
       `Blocked untrusted endpoint "${s}". By default, Slopgap only sends requests over HTTPS to api.typesafe.ai (*.typesafe.ai) to prevent API key or transcript exfiltration. Power users: configure a self-hosted /v1/systemone or /v1/decisions server via "--config set self_hosted <url>".`
@@ -731,7 +839,8 @@ export function normalizeConfig(raw = {}) {
   merged.api_format = merged.provider === 'typesafe' ? 'auto' : normalizeApiFormat(merged.api_format);
   merged.allow_insecure_http = merged.allow_insecure_http === true;
   const rawKeyEnv = String(merged.self_hosted_api_key_env || '').trim();
-  merged.self_hosted_api_key_env = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(rawKeyEnv) ? rawKeyEnv : '';
+  const envCheck = validateSelfHostedKeyEnvName(rawKeyEnv, { allowOpenAiPendingHost: true });
+  merged.self_hosted_api_key_env = envCheck.ok ? envCheck.name : '';
   const rawMaxQ = Number(merged.max_questions_per_call);
   merged.max_questions_per_call = (Number.isFinite(rawMaxQ) && rawMaxQ >= 1) ? Math.min(256, Math.floor(rawMaxQ)) : 0;
   const rawTimeout = Number(merged.request_timeout_ms);
@@ -745,10 +854,11 @@ export function normalizeConfig(raw = {}) {
       allowInsecureHttp: merged.allow_insecure_http,
     });
   } catch {
-    merged.endpoint = base.endpoint;
-    if (merged.provider === 'self_hosted' && isTypesafeHost(new URL(merged.endpoint).hostname)) {
-      merged.provider = 'typesafe';
-      merged.api_format = 'auto';
+    if (merged.provider === 'self_hosted') {
+      // Fail CLOSED: never silently redirect a broken self_hosted config back to TypeSafe Cloud!
+      merged.endpoint = '';
+    } else {
+      merged.endpoint = base.endpoint;
     }
   }
   merged.watch_interval_minutes = Math.max(1, Math.min(60, Number(merged.watch_interval_minutes) || 5));
@@ -927,7 +1037,8 @@ export function applyConfigChange(key, rawValue) {
     }
     const saved = saveConfig(cfg);
     const notes = [];
-    if (isTypesafeHost(new URL(saved.endpoint).hostname)) {
+    const savedHost = (() => { try { return new URL(saved.endpoint).hostname; } catch { return ''; } })();
+    if (!saved.endpoint || isTypesafeHost(savedHost)) {
       notes.push('Next: run "--config set endpoint http://localhost:11435/v1/systemone" (or "/v1/decisions").');
     }
     if (/^jev-/i.test(String(saved.model || ''))) {
@@ -985,14 +1096,24 @@ export function applyConfigChange(key, rawValue) {
       cfg.self_hosted_api_key_env = '';
       return { config: saveConfig(cfg), summary: 'Cleared self_hosted_api_key_env (self-hosted calls will check SLOPGAP_SELF_HOSTED_API_KEY or omit Authorization header).' };
     }
-    if (!/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(val) || /^(?:sk-|ts_live_|ts_test_|hf_|ghp_|AKIA)/i.test(val)) {
-      throw new Error('self_hosted_api_key_env must be an environment variable NAME (e.g. OLLAYA_API_KEY or LITELLM_API_KEY), NEVER a raw API key value.');
+    const targetHost = (() => { try { return new URL(cfg.endpoint).hostname; } catch { return ''; } })();
+    const check = validateSelfHostedKeyEnvName(val, { targetHost });
+    if (!check.ok) {
+      throw new Error(check.reason);
     }
-    cfg.self_hosted_api_key_env = val;
-    return { config: saveConfig(cfg), summary: `Self-hosted auth token env var set to "${val}" (value is read from environment at runtime, never stored in config.json).` };
+    cfg.self_hosted_api_key_env = check.name;
+    return { config: saveConfig(cfg), summary: `Self-hosted auth token env var set to "${check.name}" (value is read from environment at runtime, never stored in config.json).` };
   }
   if (k === 'allow_insecure_http') {
-    cfg.allow_insecure_http = parseBool(val);
+    const nextAllow = parseBool(val);
+    if (!nextAllow && cfg.provider === 'self_hosted' && cfg.endpoint) {
+      validateEndpoint(cfg.endpoint, {
+        provider: cfg.provider,
+        apiFormat: cfg.api_format,
+        allowInsecureHttp: false,
+      });
+    }
+    cfg.allow_insecure_http = nextAllow;
     return {
       config: saveConfig(cfg),
       summary: `allow_insecure_http set to ${cfg.allow_insecure_http} (${cfg.allow_insecure_http ? 'allows plaintext http:// to non-LAN self-hosted domains — use with caution' : 'requires HTTPS for public self-hosted domains; localhost/LAN http:// remains allowed'}).`,

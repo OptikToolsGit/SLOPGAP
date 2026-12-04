@@ -29,7 +29,7 @@ import { fileURLToPath } from 'node:url';
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SOURCE_SKILL_DIR = path.resolve(SCRIPT_DIR, '..');
 
-const { applyConfigChange, estimateJevSpendUsd, getSlopgapHome, JEV_SPEND_LEVELS, loadConfig, normalizeJevSpendLevel, parseJevSpendLevel } = await import(new URL('./slopgap_config.mjs', import.meta.url));
+const { applyConfigChange, DEFAULT_TYPESAFE_ENDPOINT, estimateJevSpendUsd, getSlopgapHome, JEV_SPEND_LEVELS, loadConfig, normalizeJevSpendLevel, parseJevSpendLevel } = await import(new URL('./slopgap_config.mjs', import.meta.url));
 const {
   checkAccountStatus,
   getApiKeyStatus,
@@ -2605,13 +2605,15 @@ export function createWizardServer({ initialTab = 'install', idleTimeoutMs = IDL
           return;
         }
         const saved = saveApiKeyLocally(rawKey, { useMacKeychain: Boolean(body.useMacKeychain) });
-        const account = await checkAccountStatus();
+        const typesafeCheckCfg = { ...loadConfig(), provider: 'typesafe', endpoint: DEFAULT_TYPESAFE_ENDPOINT };
+        const account = await checkAccountStatus({ config: typesafeCheckCfg });
         sendJson(res, 200, { ok: true, storedIn: saved.storedIn, account, state: buildStateSnapshot() });
         return;
       }
 
       if (req.method === 'POST' && pathname === '/api/test-key') {
-        const account = await checkAccountStatus();
+        const typesafeCheckCfg = { ...loadConfig(), provider: 'typesafe', endpoint: DEFAULT_TYPESAFE_ENDPOINT };
+        const account = await checkAccountStatus({ config: typesafeCheckCfg });
         sendJson(res, 200, { ok: true, account, state: buildStateSnapshot() });
         return;
       }

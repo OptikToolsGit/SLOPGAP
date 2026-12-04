@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { callJev, hasApiKey, getDefaultModel } from './slopgap_client.mjs';
+import { callJev, hasApiKey, getDefaultModel, scrubWithActiveKey } from './slopgap_client.mjs';
 import { getSlopgapHome, isJevOff, isSelfHostedProvider, loadConfig } from './slopgap_config.mjs';
 import { buildPreToolQuestions, buildTiebreakSpec, evaluatePreToolAnswers, lintQuestionsCompliance } from './slopgap_questions.mjs';
 import { createEmptyContract, ingestUserMessages, loadStandingRuleSnippets, runDeterministicProvenanceCheck } from './slopgap_provenance.mjs';
@@ -87,6 +87,7 @@ function saveGateState(p, obj) {
 
 function resolveFailDecision({ isUnattended = false, isStrict = false, kind = 'api_error' } = {}) {
   if (kind === 'parse_error') return isUnattended || isStrict ? 'deny' : 'ask';
+  if (kind === 'unsafe_error') return isUnattended ? 'deny' : 'ask';
   return isUnattended || isStrict ? 'ask' : 'allow';
 }
 
@@ -279,6 +280,7 @@ export async function evaluateHookPayload(rawPayload, { dryRun = false, unattend
   const pretoolTimeoutMs = isSelfHostedProvider(config)
     ? Math.min(config.request_timeout_ms > 0 ? config.request_timeout_ms : 5000, 10000)
     : 1500;
+  const gateStartMs = Date.now();
   try {
     const res = await callJev({
       state,
@@ -296,11 +298,13 @@ export async function evaluateHookPayload(rawPayload, { dryRun = false, unattend
     let tiebreaksTriggered = 0;
     if (tieSpec) {
       tiebreaksTriggered = tieSpec.disagreedIds.length;
+      const elapsedMs = Date.now() - gateStartMs;
+      const tieTimeoutMs = Math.max(1000, pretoolTimeoutMs - elapsedMs);
       const tieRes = await callJev({
         state,
         questions: tieSpec.questions,
         model: getDefaultModel(config),
-        timeoutMs: pretoolTimeoutMs,
+        timeoutMs: tieTimeoutMs,
         maxRetries: 0,
         config,
         spendMeta: { source: 'pretool', harness: norm.harness, callId: 'pretool_gate__tiebreak' },
@@ -329,12 +333,17 @@ export async function evaluateHookPayload(rawPayload, { dryRun = false, unattend
       lintIssues,
     };
   } catch (e) {
-    logPretoolEvent({ event: 'PRETOOL_API_FAIL_OPEN', error: e.message });
-    const fallbackDecision = resolveFailDecision({ isUnattended, isStrict, kind: 'api_error' });
+    const safeErrMsg = scrubWithActiveKey(String(e?.message || 'unknown error'), config).text;
+    const isUnsafe = e?.kind === 'refusal' || e?.kind === 'malformed_response';
+    const failKind = isUnsafe ? 'unsafe_error' : 'api_error';
+    const fallbackDecision = resolveFailDecision({ isUnattended, isStrict, kind: failKind });
+    logPretoolEvent({ event: isUnsafe ? 'PRETOOL_UNSAFE_DECISION_BLOCK' : 'PRETOOL_API_FAIL_OPEN', kind: e?.kind || 'error', decision: fallbackDecision, error: safeErrMsg });
     return {
       harness: norm.harness,
       decision: fallbackDecision,
-      reason: `Slopgap pre-tool gate timed out or errored (${e.message}); fallback="${fallbackDecision}" logged for watcher audit.`,
+      reason: isUnsafe
+        ? `Slopgap pre-tool gate received refusal or malformed decision (${safeErrMsg}); fail-safe="${fallbackDecision}" (never fails open on refusals/malformed answers).`
+        : `Slopgap pre-tool gate timed out or errored (${safeErrMsg}); fallback="${fallbackDecision}" logged for watcher audit.`,
       failOpen: fallbackDecision === 'allow',
     };
   }

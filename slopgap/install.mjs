@@ -13,7 +13,7 @@ const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SOURCE_SKILL_DIR = path.join(SCRIPT_DIR, 'skill');
 
 // Load Slopgap helpers directly from the bundled skill folder (zero external deps)
-const { applyConfigChange, createTheme, estimateJevSpendUsd, loadConfig, normalizeJevSpendLevel } = await import(new URL('./skill/scripts/slopgap_config.mjs', import.meta.url));
+const { applyConfigChange, createTheme, estimateJevSpendUsd, isSelfHostedProvider, loadConfig, normalizeJevSpendLevel } = await import(new URL('./skill/scripts/slopgap_config.mjs', import.meta.url));
 const { getApiKeyStatus } = await import(new URL('./skill/scripts/slopgap_client.mjs', import.meta.url));
 const { resolveCustomSkillDir } = await import(new URL('./skill/scripts/slopgap_wizard.mjs', import.meta.url));
 
@@ -129,7 +129,7 @@ async function main() {
   console.log(th.muted('  Live Watcher for Claude Code Desktop'));
   console.log(th.rule(70));
   console.log(th.soft('  Privacy: Zero tracking, zero telemetry, zero npm dependencies.'));
-  console.log(th.muted('  Outbound network calls go ONLY to api.typesafe.ai (+ Claude Code Desktop).'));
+  console.log(th.muted('  Outbound network calls go ONLY to api.typesafe.ai by default (opt-in self-hosted in /slopgap settings).'));
   console.log(th.rule(70));
 
   const targets = getHarnessTargets(opts.projectDir, opts.destDir);
@@ -257,14 +257,19 @@ async function main() {
 
     // STEP 3: Separate JEV Key Wizard pointer (skipped when --skip-jev is passed)
     if (!opts.skipJev) {
-      const existingKey = getApiKeyStatus();
+      const curInstallCfg = loadConfig();
+      const existingTypesafeKey = getApiKeyStatus({ forProvider: 'typesafe' });
       console.log('');
       console.log(th.orange('              |'));
       console.log(th.orange('              v'));
       console.log(th.rule(70));
       console.log(th.orangeBold('● [ STEP 3 OF 3 ] CONNECT YOUR TYPESAFE JEV KEY (WHEN READY)'));
-      if (existingKey.present) {
-        console.log(`  ${th.orange('Existing JEV API key detected:')} ${existingKey.source}`);
+      if (isSelfHostedProvider(curInstallCfg)) {
+        console.log(`  ${th.orange('Self-hosted backend configured:')} ${curInstallCfg.endpoint || '(endpoint unset)'} (model: ${curInstallCfg.model})`);
+        console.log('  Verify anytime with: node slopgap/skill/scripts/slopgap_poll.mjs --status --probe');
+      }
+      if (existingTypesafeKey.present) {
+        console.log(`  ${th.orange('Existing TypeSafe JEV API key detected:')} ${existingTypesafeKey.source}`);
         console.log('  To update or verify your key anytime in the local Web Setup Wizard, run:');
       } else {
         console.log('  When you are ready to sign up at typesafe.ai and paste your JEV API key,');

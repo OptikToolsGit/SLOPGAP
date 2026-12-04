@@ -6,7 +6,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { getCredentialsPath } from './slopgap_config.mjs';
+import { getConfigPath, getCredentialsPath } from './slopgap_config.mjs';
 
 const SECRET_ENV_NAME_RE = /(?:API_?KEY|ACCESS_?KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_?KEY|AUTH_?HEADER|CREDENTIAL|COOKIE|WEBHOOK|CONN(?:ECTION)?_?STR|DATABASE_?URL|DB_?PASS|DSN|PAT$|OAUTH)/i;
 
@@ -220,53 +220,80 @@ function redactHighEntropyLine(line, record) {
 
 let cachedRuntimeSecrets = null;
 let cachedRuntimeSecretsAt = 0;
+let cachedRuntimeSecretsHome = '';
 
 export function clearRuntimeSecretsCache() {
   cachedRuntimeSecrets = null;
   cachedRuntimeSecretsAt = 0;
+  cachedRuntimeSecretsHome = '';
 }
 
-// Collects exact secret strings from the local runtime (env vars with secret-like names +
-// ~/.slopgap/credentials.json) strictly in memory for exact-value scrubbing. NEVER prints or returns them.
+// Collects exact secret strings from the local runtime (env vars with secret-like names,
+// configured self_hosted_api_key_env, and ~/.slopgap/credentials.json) strictly in memory
+// for exact-value scrubbing. NEVER prints or returns them.
 export function collectRuntimeSecrets(extraSecrets = []) {
   const now = Date.now();
-  if (!cachedRuntimeSecrets || now - cachedRuntimeSecretsAt > 15000) {
+  const credPath = getCredentialsPath();
+  const cfgPath = getConfigPath();
+  const cacheKey = `${credPath}|${cfgPath}`;
+  if (!cachedRuntimeSecrets || cachedRuntimeSecretsHome !== cacheKey || now - cachedRuntimeSecretsAt > 15000) {
     const list = [];
     const seen = new Set();
-    const pushSecret = (val, label) => {
+    const pushSecret = (val, label, minLen = 12) => {
       const s = String(val || '').trim();
-      if (s.length < 12 || PLACEHOLDER_RE.test(s) || seen.has(s)) return;
+      if (s.length < minLen || PLACEHOLDER_RE.test(s) || seen.has(s)) return;
       seen.add(s);
       list.push({ value: s, label });
     };
 
     for (const [k, v] of Object.entries(process.env)) {
-      if (!v || !SECRET_ENV_NAME_RE.test(k)) continue;
+      if (!v) continue;
+      if (/^TYPESAFE(?:_AI)?_API_KEY$/i.test(k)) {
+        pushSecret(v, 'TYPESAFE_KEY', 8);
+        continue;
+      }
+      if (/^SLOPGAP_SELF_HOSTED_API_KEY$/i.test(k)) {
+        pushSecret(v, 'SELF_HOSTED_KEY', 8);
+        continue;
+      }
+      if (!SECRET_ENV_NAME_RE.test(k)) continue;
       if (/^(?:PATH|PATHEXT|HOME|USER|USERNAME|SHELL|TERM|LANG|LC_|PWD|OLDPWD|TMP|TEMP|PROMPT|PS1|COLOR|EDITOR|VISUAL)$/i.test(k)) continue;
       const lbl = /TYPESAFE/i.test(k) ? 'TYPESAFE_KEY' : 'RUNTIME_ENV_SECRET';
-      pushSecret(v, lbl);
+      pushSecret(v, lbl, 12);
     }
 
     try {
-      const credPath = getCredentialsPath();
+      if (cfgPath && fs.existsSync(cfgPath)) {
+        const parsedCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+        const customEnv = typeof parsedCfg?.self_hosted_api_key_env === 'string' ? parsedCfg.self_hosted_api_key_env.trim() : '';
+        if (customEnv && /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(customEnv) && process.env[customEnv]) {
+          pushSecret(process.env[customEnv], 'SELF_HOSTED_KEY', 8);
+        }
+      }
+    } catch { /* ignore */ }
+
+    try {
       if (credPath && fs.existsSync(credPath)) {
         const parsed = JSON.parse(fs.readFileSync(credPath, 'utf8'));
-        if (parsed && typeof parsed.api_key === 'string') pushSecret(parsed.api_key, 'TYPESAFE_KEY');
-        if (parsed && typeof parsed.self_hosted_api_key === 'string') pushSecret(parsed.self_hosted_api_key, 'SELF_HOSTED_KEY');
+        if (parsed && typeof parsed.api_key === 'string') pushSecret(parsed.api_key, 'TYPESAFE_KEY', 8);
+        if (parsed && typeof parsed.self_hosted_api_key === 'string') pushSecret(parsed.self_hosted_api_key, 'SELF_HOSTED_KEY', 8);
       }
     } catch { /* ignore */ }
 
     cachedRuntimeSecrets = list;
     cachedRuntimeSecretsAt = now;
+    cachedRuntimeSecretsHome = cacheKey;
   }
 
   const combined = [...cachedRuntimeSecrets];
   const seen = new Set(combined.map((x) => x.value));
   for (const raw of (extraSecrets || [])) {
-    const s = String(raw || '').trim();
+    const isObj = raw && typeof raw === 'object' && typeof raw.value === 'string';
+    const s = String(isObj ? raw.value : (raw || '')).trim();
+    const label = isObj && typeof raw.label === 'string' && raw.label ? raw.label : 'TYPESAFE_KEY';
     if (s.length >= 8 && !PLACEHOLDER_RE.test(s) && !seen.has(s)) {
       seen.add(s);
-      combined.push({ value: s, label: 'TYPESAFE_KEY' });
+      combined.push({ value: s, label });
     }
   }
   return combined;

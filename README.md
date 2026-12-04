@@ -173,7 +173,7 @@ PDF is in [`docs/SLOPGAP_PRODUCT_CARD.pdf`](docs/SLOPGAP_PRODUCT_CARD.pdf):
 - **Cheap:** TypeSafe JEV is `$0.042` per 1M input tokens (output is free): **~$0.001/turn**, **~$0.01/hr**, **~$0.08/day**, or **$0 offline (`--dry-run` / `JEV OFF`) or with a self-hosted `/v1/systemone` or `/v1/decisions` server** (power users can configure Ollaya, Ollama 0.35+, `sys1`, vLLM, LiteLLM, or Bifrost in `/slopgap settings`; normal online TypeSafe JEV stays the default).
 - **Clean:** Zero tracking, zero `npm` deps, zero file deletes in `slopgap_poll.mjs`, `PreToolUse` hooks OFF by default (live nudges on confirmed drift can be switched to log-only anytime with `SLOPGAP_LOG`).
 - **Local secret scrub:** [`slopgap_redact.mjs`](slopgap/skill/scripts/slopgap_redact.mjs) strips API keys, tokens, and `.env` values on your PC before redacted snippets go to HTTPS `api.typesafe.ai` ([TypeSafe privacy policy](https://typesafe.ai/legal/privacy-policy)).
-- **Self-test:** `node slopgap/skill/scripts/slopgap_test.mjs --offline` (146 offline checks, 0 external network calls).
+- **Self-test:** `node slopgap/skill/scripts/slopgap_test.mjs --offline` (150 offline checks, 0 external network calls).
 
 ## JEV AND DATA COLLECTION:
 
@@ -183,6 +183,12 @@ PDF is in [`docs/SLOPGAP_PRODUCT_CARD.pdf`](docs/SLOPGAP_PRODUCT_CARD.pdf):
 
 - TypeSafe AI Privacy Policy: https://typesafe.ai/legal/privacy-policy
 - TypeSafe AI Documentation: https://docs.typesafe.ai
+
+## DEC 3, 2026: SKELETON FOR LOCAL DECISION MODELS NOW WIRED!
+
+- I have not personally run this plumbing yet — it was built by Neon and adversarially reviewed for safety by both Neon and Fable 5.2. Documentation is in the repo at: [`docs/LOCAL_DECISION_MODEL_SETUP.md`](docs/LOCAL_DECISION_MODEL_SETUP.md) (plus quick CLI reference in [`slopgap/skill/references/SETTINGS_GUIDE.md`](slopgap/skill/references/SETTINGS_GUIDE.md)).
+- This was a request from a feedback-seeking post. If you are trying to run local models you're probably a power user, so there's no GUI install path for this.
+- I will get around to testing local again soon, but I figured having the skeleton of this support is going to make it real quick to point an agent at to get it working.
 
 ---
 

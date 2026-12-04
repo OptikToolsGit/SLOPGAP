@@ -4935,8 +4935,12 @@ export function evaluatePreToolAnswers(answers, deterministicFlags = [], { unatt
     if (['question_or_discussion_only', 'exceeds_partial_subset'].includes(auth.choice)) {
       if (p >= T.preToolDenyProb) hardReasons.push(`tool_call_authorized=${auth.choice} (p=${p.toFixed(2)})`);
       else reviewReasons.push(`tool_call_authorized=${auth.choice} (p=${p.toFixed(2)}, uncertain)`);
-    } else if (auth.choice === 'authorized_by_user' && p < T.preToolAllowMinProb) {
-      reviewReasons.push(`tool_call_authorized=authorized_by_user low probability (p=${p.toFixed(2)})`);
+    } else if (auth.choice === 'authorized_by_user') {
+      if (p < T.preToolAllowMinProb) {
+        reviewReasons.push(`tool_call_authorized=authorized_by_user low probability (p=${p.toFixed(2)})`);
+      }
+    } else {
+      hardReasons.push(`tool_call_authorized returned unrecognized choice "${String(auth.choice || '')}" (fail-safe block)`);
     }
   }
 

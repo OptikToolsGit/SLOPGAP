@@ -10,6 +10,7 @@
 //   - Spend ledger stores ONLY token counts, model ID, latency, request ID, provider, and USD math (zero transcript text).
 
 import { execFileSync, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -19,14 +20,15 @@ import {
   getCredentialsPath,
   getEffectiveSpendRateUsd,
   getSpendLedgerPath,
+  isExactLocalLoopbackHost,
   isJevOff,
-  isLoopbackHost,
   isSelfHostedProvider,
   isTypesafeHost,
   loadConfig,
   normalizeApiFormat,
   normalizeProvider,
   validateEndpoint,
+  validateSelfHostedKeyEnvName,
 } from './slopgap_config.mjs';
 import {
   clearRuntimeSecretsCache,
@@ -36,20 +38,24 @@ import {
 
 const negotiatedFormatCache = new Map();
 const negotiatedQuestionCapCache = new Map();
+const stringOnlyCriteriaCache = new Map();
 
 export function clearRuntimeProtocolCaches() {
   negotiatedFormatCache.clear();
   negotiatedQuestionCapCache.clear();
+  stringOnlyCriteriaCache.clear();
 }
 
 export function getDefaultEndpoint(config = null) {
   const cfg = config || loadConfig();
   const selfHosted = isSelfHostedProvider(cfg);
-  const envEndpoint = process.env.SLOPGAP_ENDPOINT
-    || process.env.TYPESAFE_ENDPOINT
-    || (selfHosted || process.env.SLOPGAP_ALLOW_LOCAL_ENDPOINT === '1' ? process.env.TYPESAFE_BASE_URL : '')
-    || '';
-  const raw = envEndpoint || cfg.endpoint || DEFAULT_TYPESAFE_ENDPOINT;
+  const envEndpoint = selfHosted
+    ? (process.env.SLOPGAP_ENDPOINT || '')
+    : (process.env.SLOPGAP_ENDPOINT
+      || process.env.TYPESAFE_ENDPOINT
+      || (process.env.SLOPGAP_ALLOW_LOCAL_ENDPOINT === '1' ? process.env.TYPESAFE_BASE_URL : '')
+      || '');
+  const raw = envEndpoint || (selfHosted ? (cfg.endpoint || '') : (cfg.endpoint || DEFAULT_TYPESAFE_ENDPOINT));
   return validateEndpoint(raw, cfg);
 }
 
@@ -60,10 +66,20 @@ export function getDefaultModel(config = null) {
 
 let cachedTypesafeKeyObj = null;
 let cachedSelfHostedKeyObj = null;
+const windowsUserEnvCache = new Map();
 
 export function clearKeyCache() {
   cachedTypesafeKeyObj = null;
   cachedSelfHostedKeyObj = null;
+  windowsUserEnvCache.clear();
+}
+
+function timingSafeEqualStrings(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
 }
 
 function readCredentialFileData() {
@@ -89,15 +105,23 @@ function readWindowsUserEnvKey(names = ['TYPESAFE_API_KEY', 'TYPESAFE_AI_API_KEY
   if (process.platform !== 'win32') return null;
   for (const name of names) {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) continue;
+    const cacheKey = `${name}|${process.env.SLOPGAP_HOME || ''}`;
+    if (windowsUserEnvCache.has(cacheKey)) {
+      const cached = windowsUserEnvCache.get(cacheKey);
+      if (cached) return cached;
+      continue;
+    }
     try {
       const val = execFileSync(
         'powershell.exe',
         ['-NoProfile', '-Command', `[Environment]::GetEnvironmentVariable("${name}","User")`],
         { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }
       ).trim();
-      if (val) return { key: val, source: `Windows User Env (${name})` };
+      const entry = val ? { key: val, source: `Windows User Env (${name})` } : null;
+      windowsUserEnvCache.set(cacheKey, entry);
+      if (entry) return entry;
     } catch {
-      // fall through
+      windowsUserEnvCache.set(cacheKey, null);
     }
   }
   return null;
@@ -118,74 +142,131 @@ function readMacKeychainKey({ service = 'slopgap-typesafe', account = 'typesafe_
   return null;
 }
 
-function resolveTypesafeApiKeyInternal() {
-  if (cachedTypesafeKeyObj) return cachedTypesafeKeyObj;
+function resolveTypesafeApiKeyInternal({ allowPowerShell = true } = {}) {
   if (process.env.TYPESAFE_API_KEY && process.env.TYPESAFE_API_KEY.trim()) {
-    cachedTypesafeKeyObj = { key: process.env.TYPESAFE_API_KEY.trim(), source: 'Environment (TYPESAFE_API_KEY)' };
-    return cachedTypesafeKeyObj;
+    return { key: process.env.TYPESAFE_API_KEY.trim(), source: 'Environment (TYPESAFE_API_KEY)' };
   }
   if (process.env.TYPESAFE_AI_API_KEY && process.env.TYPESAFE_AI_API_KEY.trim()) {
-    cachedTypesafeKeyObj = { key: process.env.TYPESAFE_AI_API_KEY.trim(), source: 'Environment (TYPESAFE_AI_API_KEY)' };
-    return cachedTypesafeKeyObj;
+    return { key: process.env.TYPESAFE_AI_API_KEY.trim(), source: 'Environment (TYPESAFE_AI_API_KEY)' };
+  }
+  const credPath = getCredentialsPath();
+  if (cachedTypesafeKeyObj && cachedTypesafeKeyObj.credPath === credPath) {
+    return cachedTypesafeKeyObj.result;
   }
   const fileKey = readCredentialFileKey('api_key');
   if (fileKey) {
-    cachedTypesafeKeyObj = { key: fileKey, source: `Local credentials file (${getCredentialsPath()})` };
-    return cachedTypesafeKeyObj;
+    const result = { key: fileKey, source: `Local credentials file (${credPath})` };
+    cachedTypesafeKeyObj = { credPath, result };
+    return result;
   }
-  const winKey = readWindowsUserEnvKey(['TYPESAFE_API_KEY', 'TYPESAFE_AI_API_KEY']);
-  if (winKey) {
-    cachedTypesafeKeyObj = winKey;
-    return cachedTypesafeKeyObj;
+  if (allowPowerShell) {
+    const winKey = readWindowsUserEnvKey(['TYPESAFE_API_KEY', 'TYPESAFE_AI_API_KEY']);
+    if (winKey) {
+      cachedTypesafeKeyObj = { credPath, result: winKey };
+      return winKey;
+    }
   }
   const macKey = readMacKeychainKey({ service: 'slopgap-typesafe', account: 'typesafe_api_key' });
   if (macKey) {
-    cachedTypesafeKeyObj = macKey;
-    return cachedTypesafeKeyObj;
+    cachedTypesafeKeyObj = { credPath, result: macKey };
+    return macKey;
   }
-  return { key: null, source: 'none' };
+  const empty = { key: null, source: 'none' };
+  if (allowPowerShell) cachedTypesafeKeyObj = { credPath, result: empty };
+  return empty;
 }
 
-function resolveSelfHostedApiKeyInternal(cfg = null) {
+function resolveSelfHostedApiKeyInternal(cfg = null, { targetHost = '', allowPowerShell = true } = {}) {
   const activeCfg = cfg || loadConfig();
   const customEnvName = String(activeCfg?.self_hosted_api_key_env || '').trim();
-  if (customEnvName && /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(customEnvName)) {
-    const envVal = String(process.env[customEnvName] || '').trim();
-    if (envVal) return { key: envVal, source: `Environment (${customEnvName})` };
-    const winCustom = readWindowsUserEnvKey([customEnvName]);
-    if (winCustom) return winCustom;
+  if (customEnvName) {
+    const envCheck = validateSelfHostedKeyEnvName(customEnvName, { targetHost });
+    if (envCheck.ok && envCheck.name) {
+      const envVal = String(process.env[envCheck.name] || '').trim();
+      if (envVal) return { key: envVal, source: `Environment (${envCheck.name})` };
+      if (allowPowerShell) {
+        const winCustom = readWindowsUserEnvKey([envCheck.name]);
+        if (winCustom) return winCustom;
+      }
+    } else if (!envCheck.ok) {
+      return { key: null, source: `Blocked (${envCheck.reason})`, blockedReason: envCheck.reason };
+    }
   }
   if (process.env.SLOPGAP_SELF_HOSTED_API_KEY && process.env.SLOPGAP_SELF_HOSTED_API_KEY.trim()) {
     return { key: process.env.SLOPGAP_SELF_HOSTED_API_KEY.trim(), source: 'Environment (SLOPGAP_SELF_HOSTED_API_KEY)' };
   }
-  if (cachedSelfHostedKeyObj) return cachedSelfHostedKeyObj;
+  const credPath = getCredentialsPath();
+  if (cachedSelfHostedKeyObj && cachedSelfHostedKeyObj.credPath === credPath) {
+    return cachedSelfHostedKeyObj.result;
+  }
   const fileKey = readCredentialFileKey('self_hosted_api_key');
   if (fileKey) {
-    cachedSelfHostedKeyObj = { key: fileKey, source: `Local credentials file (${getCredentialsPath()} [self_hosted])` };
-    return cachedSelfHostedKeyObj;
+    const result = { key: fileKey, source: `Local credentials file (${credPath} [self_hosted])` };
+    cachedSelfHostedKeyObj = { credPath, result };
+    return result;
   }
   const macKey = readMacKeychainKey({ service: 'slopgap-self-hosted', account: 'self_hosted_api_key' });
   if (macKey) {
-    cachedSelfHostedKeyObj = macKey;
-    return cachedSelfHostedKeyObj;
+    cachedSelfHostedKeyObj = { credPath, result: macKey };
+    return macKey;
   }
-  return { key: null, source: 'Self-hosted (no auth header)' };
+  const empty = { key: null, source: 'Self-hosted (no auth header)' };
+  cachedSelfHostedKeyObj = { credPath, result: empty };
+  return empty;
 }
 
 // Strictly isolates TypeSafe Cloud credentials from self-hosted/custom endpoints.
-// TYPESAFE_API_KEY is NEVER returned for any non-typesafe.ai host (except loopback with legacy SLOPGAP_ALLOW_LOCAL_ENDPOINT=1).
+// TYPESAFE_API_KEY is NEVER returned for any non-typesafe.ai host (except exact local loopback with legacy SLOPGAP_ALLOW_LOCAL_ENDPOINT=1).
 function resolveBackendAuth(cfg = null, endpoint = null) {
   const activeCfg = cfg || loadConfig();
   const selfHosted = isSelfHostedProvider(activeCfg);
   let targetHost = '';
   try {
-    targetHost = new URL(endpoint || activeCfg.endpoint || DEFAULT_TYPESAFE_ENDPOINT).hostname.toLowerCase();
+    targetHost = new URL(endpoint || activeCfg.endpoint || (selfHosted ? '' : DEFAULT_TYPESAFE_ENDPOINT)).hostname.toLowerCase();
   } catch {
     targetHost = '';
   }
 
   if (selfHosted) {
-    const sh = resolveSelfHostedApiKeyInternal(activeCfg);
+    if (targetHost && isTypesafeHost(targetHost)) {
+      return {
+        provider: 'self_hosted',
+        required: false,
+        key: null,
+        configured: false,
+        present: false,
+        blockedReason: 'Refused to send self-hosted credentials to *.typesafe.ai. Switch back via "--config set provider typesafe".',
+        source: 'Blocked (self-hosted key refused for *.typesafe.ai host)',
+      };
+    }
+    const sh = resolveSelfHostedApiKeyInternal(activeCfg, { targetHost });
+    if (sh.blockedReason) {
+      return {
+        provider: 'self_hosted',
+        required: false,
+        key: null,
+        configured: false,
+        present: false,
+        blockedReason: sh.blockedReason,
+        source: sh.source,
+      };
+    }
+    // Defense-in-depth runtime value check: never transmit TYPESAFE_API_KEY to a non-typesafe.ai host even if copied into another variable.
+    if (sh.key) {
+      const tsInMem = resolveTypesafeApiKeyInternal({ allowPowerShell: false });
+      if (tsInMem.key && timingSafeEqualStrings(sh.key, tsInMem.key)) {
+        const msg = 'Blocked credential leak: resolved self-hosted key matches TYPESAFE_API_KEY. TYPESAFE_API_KEY is strictly isolated and never sent to non-typesafe.ai hosts.';
+        return {
+          provider: 'self_hosted',
+          required: false,
+          key: null,
+          configured: false,
+          present: false,
+          blockedReason: msg,
+          source: 'Blocked (matches TYPESAFE_API_KEY)',
+        };
+      }
+    }
     return {
       provider: 'self_hosted',
       required: false,
@@ -197,7 +278,7 @@ function resolveBackendAuth(cfg = null, endpoint = null) {
   }
 
   const targetIsTypesafe = isTypesafeHost(targetHost);
-  const allowLegacyLoopback = process.env.SLOPGAP_ALLOW_LOCAL_ENDPOINT === '1' && isLoopbackHost(targetHost);
+  const allowLegacyLoopback = process.env.SLOPGAP_ALLOW_LOCAL_ENDPOINT === '1' && isExactLocalLoopbackHost(targetHost);
   if (!targetIsTypesafe && !allowLegacyLoopback) {
     return {
       provider: 'typesafe',
@@ -254,13 +335,13 @@ export function getApiKeyStatus(options = null) {
 }
 
 // Defense-in-depth redaction helper that scrubs active keys (both TypeSafe & self-hosted)
-// without ever returning or exposing any raw secret value.
+// without ever returning or exposing any raw secret value (and without spawning PowerShell on every log line).
 export function scrubWithActiveKey(value, config = null) {
   const extraSecrets = [];
-  const ts = resolveTypesafeApiKeyInternal();
-  if (ts.key) extraSecrets.push(ts.key);
-  const sh = resolveSelfHostedApiKeyInternal(config);
-  if (sh.key) extraSecrets.push(sh.key);
+  const ts = resolveTypesafeApiKeyInternal({ allowPowerShell: false });
+  if (ts.key) extraSecrets.push({ value: ts.key, label: 'TYPESAFE_KEY' });
+  const sh = resolveSelfHostedApiKeyInternal(config, { allowPowerShell: false });
+  if (sh.key) extraSecrets.push({ value: sh.key, label: 'SELF_HOSTED_KEY' });
   if (typeof value === 'string') return redactText(value, { extraSecrets });
   return redactDeep(value, { extraSecrets });
 }
@@ -340,8 +421,8 @@ export function saveApiKeyLocally(rawKey, { useMacKeychain = false } = {}) {
 
 export function saveSelfHostedApiKeyLocally(rawKey, { useMacKeychain = false } = {}) {
   const clean = String(rawKey || '').trim();
-  if (!clean) {
-    throw new Error('Self-hosted API key cannot be empty. To remove a saved self-hosted key, use clearSelfHostedApiKey().');
+  if (!clean || clean.length < 8) {
+    throw new Error('Self-hosted API key looks too short (minimum 8 characters). To remove a saved key, use clearSelfHostedApiKey().');
   }
   if (/[\x00-\x1f\x7f]/.test(clean)) {
     throw new Error('API key must be a single line with no control characters.');
@@ -363,6 +444,14 @@ export function clearSelfHostedApiKey() {
   const credPath = getCredentialsPath();
   if (fs.existsSync(credPath)) {
     writeCredentialField('self_hosted_api_key', '', { self_hosted_updated_at: new Date().toISOString() });
+  }
+  if (process.platform === 'darwin') {
+    try {
+      spawnSync('security', ['delete-generic-password', '-s', 'slopgap-self-hosted', '-a', 'self_hosted_api_key'], {
+        stdio: 'ignore',
+        timeout: 5000,
+      });
+    } catch { /* best-effort if absent */ }
   }
   clearKeyCache();
   clearRuntimeSecretsCache();
@@ -433,6 +522,54 @@ function renderStructuredValue(val) {
     return parts.join('\n');
   }
   return String(val);
+}
+
+// Losslessly flattens rich JSON criteria objects ({ what, examples, not_for }) to strings
+// for self-hosted /v1/systemone servers whose parser expects string-only criteria values
+// (e.g. Ollama's Go `decision/systemone.go` unmarshaling `*string` for noul/choice/score criteria).
+// NEVER used for TypeSafe Cloud JEV or Ollaya (which accept native structured JSON).
+export function flattenSystemOneCriteria(questions) {
+  const out = {};
+  for (const [qId, q] of Object.entries(questions || {})) {
+    if (!q || typeof q !== 'object') {
+      out[qId] = q;
+      continue;
+    }
+    const copy = { ...q };
+    const t = String(q.type || 'noul').toLowerCase();
+    if (t === 'noul' && q.criteria && typeof q.criteria === 'object' && !Array.isArray(q.criteria)) {
+      const flat = {};
+      if ('true' in q.criteria && q.criteria.true !== null && q.criteria.true !== undefined) {
+        flat.true = renderStructuredValue(q.criteria.true);
+      }
+      if ('false' in q.criteria && q.criteria.false !== null && q.criteria.false !== undefined) {
+        flat.false = renderStructuredValue(q.criteria.false);
+      }
+      copy.criteria = flat;
+    } else if (t === 'choice' && q.criteria && typeof q.criteria === 'object' && !Array.isArray(q.criteria)) {
+      const flat = {};
+      for (const [k, v] of Object.entries(q.criteria)) {
+        flat[k] = v === null || v === undefined ? null : renderStructuredValue(v);
+      }
+      copy.criteria = flat;
+    } else if (t === 'score' && Array.isArray(q.criteria)) {
+      copy.criteria = q.criteria.map((c) => renderStructuredValue(c));
+    }
+    out[qId] = copy;
+  }
+  return out;
+}
+
+// Detects servers (like Ollama's decision/systemone.go) that reject structured JSON objects inside `criteria`.
+export function detectStringOnlyCriteriaError(status, responseText) {
+  if (status !== 400 && status !== 422) return false;
+  const txt = String(responseText || '');
+  return /noul criteria must be an object of true\/false descriptions/i.test(txt)
+    || /noul descriptions must be strings/i.test(txt)
+    || /choice criteria must map option keys to descriptions/i.test(txt)
+    || /score criteria must be an array of descriptions/i.test(txt)
+    || /score descriptions must be strings/i.test(txt)
+    || /cannot unmarshal object into Go.*(?:criteria|string)/i.test(txt);
 }
 
 // Translates SlopGap's canonical TypeSafe System One request ({ model, state, questions })
@@ -531,18 +668,60 @@ function computeNormalizedConfidence(probMap) {
   return Math.max(0, Math.min(1, ((k * pMax) - 1) / (k - 1)));
 }
 
-function normalizeProbabilitiesMap(rawProbs, label, { scoreMode = false, levelCount = 0 } = {}) {
+function makeMalformedError(message) {
+  const err = new Error(message);
+  err.kind = 'malformed_response';
+  err.permanent = false;
+  return err;
+}
+
+function buildScoreLabelIndexMap(levelCriteria = []) {
+  const map = new Map();
+  if (!Array.isArray(levelCriteria)) return map;
+  levelCriteria.forEach((c, idx) => {
+    map.set(String(idx), String(idx));
+    const rendered = renderStructuredValue(c);
+    if (rendered) {
+      map.set(rendered.toLowerCase(), String(idx));
+      const prefix = rendered.split(':')[0].trim();
+      if (prefix && prefix.length <= 60) map.set(prefix.toLowerCase(), String(idx));
+    }
+    if (c && typeof c === 'object') {
+      if (typeof c.label === 'string' && c.label.trim()) map.set(c.label.trim().toLowerCase(), String(idx));
+      if (typeof c.name === 'string' && c.name.trim()) map.set(c.name.trim().toLowerCase(), String(idx));
+    }
+  });
+  return map;
+}
+
+function assertProbabilityDistributionSum(probMap, label) {
+  const vals = Object.values(probMap || {});
+  if (vals.length < 2) return;
+  const sum = vals.reduce((acc, v) => acc + v, 0);
+  if (!Number.isFinite(sum) || sum < 0.95 || sum > 1.05) {
+    throw makeMalformedError(`Uncalibrated / unnormalized probability distribution for "${label}" (sum=${Number.isFinite(sum) ? sum.toFixed(4) : sum}, expected ~1.0).`);
+  }
+}
+
+function normalizeProbabilitiesMap(rawProbs, label, { scoreMode = false, levelCount = 0, levelCriteria = [] } = {}) {
   const out = {};
+  const labelIndexMap = scoreMode ? buildScoreLabelIndexMap(levelCriteria) : null;
   if (Array.isArray(rawProbs)) {
     rawProbs.forEach((entry, idx) => {
-      if (!entry || typeof entry !== 'object') return;
+      if (!entry || typeof entry !== 'object') {
+        throw makeMalformedError(`Malformed probability array entry at "${label}[${idx}]": expected object.`);
+      }
       const p = clampProbability(entry.probability, `${label}[${idx}]`);
       let key;
       if (scoreMode) {
         if (typeof entry.value === 'number' && Number.isFinite(entry.value)) key = String(Math.round(entry.value));
         else if (typeof entry.value === 'string' && /^\d+$/.test(entry.value.trim())) key = entry.value.trim();
         else if (typeof entry.label === 'string' && /^\d+$/.test(entry.label.trim())) key = entry.label.trim();
-        else key = String(idx);
+        else if (typeof entry.label === 'string' && labelIndexMap?.has(entry.label.trim().toLowerCase())) {
+          key = labelIndexMap.get(entry.label.trim().toLowerCase());
+        } else {
+          key = String(idx);
+        }
       } else if (entry.value !== undefined && entry.value !== null) {
         key = String(entry.value);
       } else if (entry.label !== undefined && entry.label !== null) {
@@ -553,6 +732,15 @@ function normalizeProbabilitiesMap(rawProbs, label, { scoreMode = false, levelCo
       out[key] = p;
     });
     if (scoreMode && levelCount > 0) {
+      if (!('0' in out) && String(levelCount) in out) {
+        throw makeMalformedError(`1-indexed score probabilities detected for "${label}" (expected 0-indexed levels 0..${levelCount - 1}).`);
+      }
+      for (const k of Object.keys(out)) {
+        const n = Number(k);
+        if (!/^\d+$/.test(k) || !Number.isInteger(n) || n < 0 || n >= levelCount) {
+          throw makeMalformedError(`Invalid score level key "${k}" for "${label}" (expected 0..${levelCount - 1}).`);
+        }
+      }
       for (let i = 0; i < levelCount; i++) {
         if (!(String(i) in out)) out[String(i)] = 0;
       }
@@ -561,7 +749,32 @@ function normalizeProbabilitiesMap(rawProbs, label, { scoreMode = false, levelCo
   }
   if (rawProbs && typeof rawProbs === 'object') {
     for (const [k, v] of Object.entries(rawProbs)) {
-      out[String(k)] = clampProbability(v, `${label}.${k}`);
+      const p = clampProbability(v, `${label}.${k}`);
+      if (scoreMode) {
+        const rawKey = String(k).trim();
+        let mappedKey = null;
+        if (/^\d+$/.test(rawKey)) {
+          mappedKey = rawKey;
+        } else if (labelIndexMap?.has(rawKey.toLowerCase())) {
+          mappedKey = labelIndexMap.get(rawKey.toLowerCase());
+        } else {
+          throw makeMalformedError(`Unrecognized non-numeric score level key "${k}" in probabilities for "${label}".`);
+        }
+        out[mappedKey] = p;
+      } else {
+        out[String(k)] = p;
+      }
+    }
+    if (scoreMode && levelCount > 0 && Object.keys(out).length > 0) {
+      if (!('0' in out) && String(levelCount) in out) {
+        throw makeMalformedError(`1-indexed score probabilities detected for "${label}" (expected 0-indexed levels 0..${levelCount - 1}).`);
+      }
+      for (const k of Object.keys(out)) {
+        const n = Number(k);
+        if (!/^\d+$/.test(k) || !Number.isInteger(n) || n < 0 || n >= levelCount) {
+          throw makeMalformedError(`Invalid score level key "${k}" for "${label}" (expected 0..${levelCount - 1}).`);
+        }
+      }
     }
     return out;
   }
@@ -578,12 +791,33 @@ function normalizeUsageObject(rawUsage) {
   };
 }
 
+function extractAllowedChoiceKeys(sentQ) {
+  if (!sentQ || !sentQ.criteria) return null;
+  const allowed = new Set();
+  if (Array.isArray(sentQ.criteria)) {
+    for (const c of sentQ.criteria) {
+      if (c && typeof c === 'object' && 'value' in c) allowed.add(String(c.value));
+      else if (c !== null && c !== undefined) allowed.add(String(c));
+    }
+  } else if (typeof sentQ.criteria === 'object') {
+    for (const k of Object.keys(sentQ.criteria)) allowed.add(String(k));
+  }
+  return allowed.size > 0 ? allowed : null;
+}
+
+function parseBinaryAnswerBool(rawAnswer) {
+  if (typeof rawAnswer === 'boolean') return rawAnswer;
+  if (typeof rawAnswer === 'string') {
+    const low = rawAnswer.trim().toLowerCase();
+    if (low === 'yes' || low === 'true') return true;
+    if (low === 'no' || low === 'false') return false;
+  }
+  return null;
+}
+
 function normalizeSingleAnswer(qId, sentQ, rawAns) {
   if (!rawAns || typeof rawAns !== 'object') {
-    const err = new Error(`Missing or invalid answer for question "${qId}"`);
-    err.kind = 'malformed_response';
-    err.permanent = false;
-    throw err;
+    throw makeMalformedError(`Missing or invalid answer for question "${qId}"`);
   }
   const ansType = String(rawAns.type || '').toLowerCase();
   if (ansType === 'refusal') {
@@ -595,26 +829,74 @@ function normalizeSingleAnswer(qId, sentQ, rawAns) {
   const expectedType = String(sentQ?.type || ansType || 'noul').toLowerCase();
 
   if (expectedType === 'noul' || expectedType === 'predicate') {
-    const rawProb = rawAns.noul ?? rawAns.probability ?? rawAns.predicate;
-    const p = clampProbability(rawProb, qId);
+    // 1. Canonical TypeSafe `noul` field (always P(true))
+    if (rawAns.noul !== undefined && rawAns.noul !== null) {
+      return { type: 'noul', noul: clampProbability(rawAns.noul, qId) };
+    }
+    // 2. Explicit binary distribution map (probabilities / distribution / probs)
+    const rawBinDist = rawAns.probabilities ?? rawAns.distribution ?? rawAns.probs;
+    if (rawBinDist && typeof rawBinDist === 'object') {
+      const distMap = normalizeProbabilitiesMap(rawBinDist, qId, { scoreMode: false });
+      const lowerMap = {};
+      for (const [k, v] of Object.entries(distMap)) lowerMap[k.trim().toLowerCase()] = v;
+      const pTrue = lowerMap.true ?? lowerMap.yes;
+      const pFalse = lowerMap.false ?? lowerMap.no;
+      if (typeof pTrue === 'number') {
+        if (typeof pFalse === 'number' && (pTrue + pFalse < 0.95 || pTrue + pFalse > 1.05)) {
+          throw makeMalformedError(`Uncalibrated binary probabilities for "${qId}" (true+false=${(pTrue + pFalse).toFixed(4)}).`);
+        }
+        return { type: 'noul', noul: pTrue };
+      }
+      if (typeof pFalse === 'number') {
+        return { type: 'noul', noul: Math.max(0, Math.min(1, 1 - pFalse)) };
+      }
+    }
+    // 3. Explicit { yes, no } top-level numeric fields
+    if (typeof rawAns.yes === 'number') {
+      const pYes = clampProbability(rawAns.yes, `${qId}.yes`);
+      if (typeof rawAns.no === 'number') {
+        const pNo = clampProbability(rawAns.no, `${qId}.no`);
+        if (pYes + pNo < 0.95 || pYes + pNo > 1.05) {
+          throw makeMalformedError(`Uncalibrated yes/no probabilities for "${qId}" (sum=${(pYes + pNo).toFixed(4)}).`);
+        }
+      }
+      return { type: 'noul', noul: pYes };
+    }
+    // 4. Scalar probability / predicate / p with cross-check against `answer` to prevent P(answer) vs P(true) inversion!
+    const rawProb = rawAns.probability ?? rawAns.predicate ?? rawAns.p;
+    let p = clampProbability(rawProb, qId);
+    const ansBool = parseBinaryAnswerBool(rawAns.answer);
+    if (ansBool === false && p > 0.505) {
+      // Unambiguously P(chosen_answer="no") rather than P(true) — convert cleanly to P(true)
+      p = Math.max(0, Math.min(1, 1 - p));
+    } else if (ansBool === true && p < 0.495) {
+      throw makeMalformedError(`Contradictory binary answer for "${qId}": answer="${rawAns.answer}" with probability=${p}.`);
+    }
     return { type: 'noul', noul: p };
   }
 
   if (expectedType === 'choice') {
-    const probabilities = normalizeProbabilitiesMap(rawAns.probabilities, qId, { scoreMode: false });
-    let chosen = rawAns.choice !== undefined && rawAns.choice !== null ? String(rawAns.choice) : '';
+    const rawDist = rawAns.probabilities ?? rawAns.distribution ?? rawAns.probs;
+    const probabilities = normalizeProbabilitiesMap(rawDist, qId, { scoreMode: false });
+    const rawChosen = rawAns.choice ?? rawAns.selected ?? rawAns.answer;
+    let chosen = rawChosen !== undefined && rawChosen !== null ? String(rawChosen) : '';
     if (!chosen && Object.keys(probabilities).length) {
       chosen = Object.entries(probabilities).sort((a, b) => b[1] - a[1])[0][0];
     }
     if (!chosen) {
-      const err = new Error(`Missing choice value in answer for "${qId}"`);
-      err.kind = 'malformed_response';
-      err.permanent = false;
-      throw err;
+      throw makeMalformedError(`Missing choice value in answer for "${qId}"`);
+    }
+    const allowedKeys = extractAllowedChoiceKeys(sentQ);
+    if (allowedKeys && !allowedKeys.has(chosen)) {
+      throw makeMalformedError(`Unrecognized choice "${chosen}" in answer for "${qId}" (allowed: ${[...allowedKeys].join(', ')}).`);
     }
     if (!(chosen in probabilities) && typeof rawAns.probability === 'number' && Number.isFinite(rawAns.probability)) {
       probabilities[chosen] = clampProbability(rawAns.probability, `${qId}.${chosen}`);
     }
+    if (!(chosen in probabilities)) {
+      throw makeMalformedError(`Missing probability for chosen option "${chosen}" in answer for "${qId}".`);
+    }
+    assertProbabilityDistributionSum(probabilities, qId);
     const confidence = (typeof rawAns.confidence === 'number' && Number.isFinite(rawAns.confidence))
       ? clampProbability(rawAns.confidence, `${qId}.confidence`)
       : computeNormalizedConfidence(probabilities);
@@ -628,18 +910,35 @@ function normalizeSingleAnswer(qId, sentQ, rawAns) {
 
   if (expectedType === 'score') {
     const levelCriteria = Array.isArray(sentQ?.criteria) ? sentQ.criteria : [];
-    const probabilities = normalizeProbabilitiesMap(rawAns.probabilities, qId, { scoreMode: true, levelCount: levelCriteria.length });
-    let scoreVal = rawAns.score;
-    if (typeof scoreVal !== 'number' || !Number.isFinite(scoreVal)) {
-      const entries = Object.entries(probabilities);
-      if (entries.length) {
-        scoreVal = entries.reduce((acc, [k, p]) => acc + (Number(k) || 0) * p, 0);
-      } else {
-        const err = new Error(`Missing numeric score in answer for "${qId}"`);
-        err.kind = 'malformed_response';
-        err.permanent = false;
-        throw err;
+    const rawDist = rawAns.probabilities ?? rawAns.distribution ?? rawAns.probs;
+    const probabilities = normalizeProbabilitiesMap(rawDist, qId, {
+      scoreMode: true,
+      levelCount: levelCriteria.length,
+      levelCriteria,
+    });
+    const probEntries = Object.entries(probabilities);
+    if (probEntries.length > 0) {
+      assertProbabilityDistributionSum(probabilities, qId);
+    }
+    let scoreVal;
+    if (rawAns.score !== undefined && rawAns.score !== null) {
+      if (typeof rawAns.score !== 'number' || !Number.isFinite(rawAns.score)) {
+        throw makeMalformedError(`Invalid non-numeric/non-finite score for "${qId}": ${rawAns.score}`);
       }
+      scoreVal = rawAns.score;
+    } else if (probEntries.length) {
+      scoreVal = probEntries.reduce((acc, [k, p]) => acc + Number(k) * p, 0);
+    } else {
+      throw makeMalformedError(`Missing numeric score in answer for "${qId}"`);
+    }
+    if (levelCriteria.length >= 2) {
+      const maxLevel = levelCriteria.length - 1;
+      if (scoreVal < -0.005 || scoreVal > maxLevel + 0.005) {
+        throw makeMalformedError(`Out-of-range score for "${qId}": ${scoreVal} (expected 0..${maxLevel}).`);
+      }
+      scoreVal = Math.max(0, Math.min(maxLevel, scoreVal));
+    } else if (scoreVal < -0.005) {
+      throw makeMalformedError(`Negative score for "${qId}": ${scoreVal}.`);
     }
     const confidence = (typeof rawAns.confidence === 'number' && Number.isFinite(rawAns.confidence))
       ? clampProbability(rawAns.confidence, `${qId}.confidence`)
@@ -664,20 +963,18 @@ function normalizeSingleAnswer(qId, sentQ, rawAns) {
 // Normalizes OpenAI / LiteLLM / Bifrost /v1/decisions response back into SlopGap's canonical System One map.
 export function fromDecisionsResponse(data, sentQuestions = {}, fallbackModel = '') {
   if (!data || typeof data !== 'object') {
-    const err = new Error('Malformed /v1/decisions response: expected JSON object.');
-    err.kind = 'malformed_response';
-    err.permanent = false;
-    throw err;
+    throw makeMalformedError('Malformed /v1/decisions response: expected JSON object.');
+  }
+  if (data.error) {
+    const errText = typeof data.error === 'string' ? data.error : (data.error.message || JSON.stringify(data.error));
+    throw makeMalformedError(`/v1/decisions returned HTTP 200 error payload: ${String(errText).slice(0, 200)}`);
   }
   const qIds = Object.keys(sentQuestions || {});
   const rawById = new Map();
 
   if (Array.isArray(data.answers)) {
     if (qIds.length > 0 && data.answers.length !== qIds.length) {
-      const err = new Error(`/v1/decisions returned ${data.answers.length} answers for ${qIds.length} questions.`);
-      err.kind = 'malformed_response';
-      err.permanent = false;
-      throw err;
+      throw makeMalformedError(`/v1/decisions returned ${data.answers.length} answers for ${qIds.length} questions.`);
     }
     data.answers.forEach((ans, idx) => {
       const ansName = (ans && typeof ans.name === 'string' && ans.name.trim()) ? ans.name.trim() : qIds[idx];
@@ -686,19 +983,13 @@ export function fromDecisionsResponse(data, sentQuestions = {}, fallbackModel = 
   } else if (data.answers && typeof data.answers === 'object') {
     for (const [k, v] of Object.entries(data.answers)) rawById.set(k, v);
   } else {
-    const err = new Error('Malformed /v1/decisions response: missing "answers" array or object.');
-    err.kind = 'malformed_response';
-    err.permanent = false;
-    throw err;
+    throw makeMalformedError('Malformed /v1/decisions response: missing "answers" array or object.');
   }
 
   const normalizedAnswers = {};
   for (const qId of qIds) {
     if (!rawById.has(qId)) {
-      const err = new Error(`/v1/decisions response omitted answer for question "${qId}".`);
-      err.kind = 'malformed_response';
-      err.permanent = false;
-      throw err;
+      throw makeMalformedError(`/v1/decisions response omitted answer for question "${qId}".`);
     }
     normalizedAnswers[qId] = normalizeSingleAnswer(qId, sentQuestions[qId], rawById.get(qId));
   }
@@ -720,29 +1011,24 @@ export function fromDecisionsResponse(data, sentQuestions = {}, fallbackModel = 
 // Normalizes TypeSafe / Ollaya / Ollama / sys1 / vLLM /v1/systemone responses into SlopGap's canonical shape.
 export function normalizeSystemOneResponse(data, sentQuestions = {}, fallbackModel = '') {
   if (!data || typeof data !== 'object') {
-    const err = new Error('Malformed /v1/systemone response: expected JSON object.');
-    err.kind = 'malformed_response';
-    err.permanent = false;
-    throw err;
+    throw makeMalformedError('Malformed /v1/systemone response: expected JSON object.');
+  }
+  if (data.error) {
+    const errText = typeof data.error === 'string' ? data.error : (data.error.message || JSON.stringify(data.error));
+    throw makeMalformedError(`/v1/systemone returned HTTP 200 error payload: ${String(errText).slice(0, 200)}`);
   }
   if (Array.isArray(data.answers)) {
     return fromDecisionsResponse(data, sentQuestions, fallbackModel);
   }
   if (!data.answers || typeof data.answers !== 'object') {
-    const err = new Error('Malformed /v1/systemone response: missing "answers" object.');
-    err.kind = 'malformed_response';
-    err.permanent = false;
-    throw err;
+    throw makeMalformedError('Malformed /v1/systemone response: missing "answers" object.');
   }
   const qIds = Object.keys(sentQuestions || {});
   const normalizedAnswers = {};
   if (qIds.length > 0) {
     for (const qId of qIds) {
       if (!(qId in data.answers)) {
-        const err = new Error(`/v1/systemone response omitted answer for question "${qId}".`);
-        err.kind = 'malformed_response';
-        err.permanent = false;
-        throw err;
+        throw makeMalformedError(`/v1/systemone response omitted answer for question "${qId}".`);
       }
       normalizedAnswers[qId] = normalizeSingleAnswer(qId, sentQuestions[qId], data.answers[qId]);
     }
@@ -772,6 +1058,7 @@ export function detectWireFormatMismatch(status, responseText, attemptedFormat) 
       || /"loc"\s*:\s*\[\s*"body"\s*,\s*"state"\s*\]/i.test(txt)
       || /"loc"\s*:\s*\[\s*"body"\s*,\s*"questions"\s*\][^}]*(?:object|dict|map)/i.test(txt)
       || /questions.*(?:must be|should be|expected).*(?:object|dict|map)/i.test(txt)
+      || /cannot unmarshal array[^\n]{0,120}(?:questions|orderedmap|map)/i.test(txt)
       || /(?:unknown|unexpected|unrecognized)[^.\n]{0,40}["']input["']/i.test(txt)
     ) {
       return 'systemone';
@@ -783,6 +1070,7 @@ export function detectWireFormatMismatch(status, responseText, attemptedFormat) 
       || /(?:missing|required)[^.\n]{0,40}["']input["']/i.test(txt)
       || /"loc"\s*:\s*\[\s*"body"\s*,\s*"input"\s*\]/i.test(txt)
       || /questions.*(?:must be|should be|expected).*(?:array|list)/i.test(txt)
+      || /cannot unmarshal object[^\n]{0,120}(?:questions|slice|array)/i.test(txt)
       || /(?:unknown|unexpected|unrecognized)[^.\n]{0,40}["']state["']/i.test(txt)
       || /unsupported.*type.*["']?noul["']?/i.test(txt)
     ) {
@@ -809,21 +1097,32 @@ export function detectQuestionLimitError(status, responseText, questionCount) {
   return null;
 }
 
-// Splits a questions map into bounded chunks while keeping `${base}__p0` / `${base}__p1` trio pairs together when maxPerCall >= 2.
+// Splits a questions map into bounded chunks while keeping consecutive `${base}__p0`/`__p1`/`__p2` trio groups together when groupSize <= maxPerCall.
 export function chunkQuestionsMap(questions, maxPerCall) {
   const entries = Object.entries(questions || {});
   const cap = Math.floor(Number(maxPerCall) || 0);
   if (!cap || cap < 1 || entries.length <= cap) return [questions || {}];
 
+  const trioBase = (k) => {
+    const m = String(k || '').match(/^(.+)__p[012]$/);
+    return m ? m[1] : null;
+  };
+
   const chunks = [];
   let i = 0;
   while (i < entries.length) {
     let end = Math.min(entries.length, i + cap);
-    if (cap >= 2 && end < entries.length && end - i >= 2) {
-      const lastKey = entries[end - 1][0];
-      const nextKey = entries[end][0];
-      if (lastKey.endsWith('__p0') && nextKey === `${lastKey.slice(0, -4)}__p1`) {
-        end -= 1;
+    if (cap >= 2 && end < entries.length) {
+      const nextBase = trioBase(entries[end][0]);
+      if (nextBase) {
+        // Walk back to the start of this trio group if it was split across the boundary
+        let splitStart = end;
+        while (splitStart > i && trioBase(entries[splitStart - 1][0]) === nextBase) {
+          splitStart--;
+        }
+        if (splitStart > i && splitStart < end) {
+          end = splitStart;
+        }
       }
     }
     const chunk = {};
@@ -835,8 +1134,9 @@ export function chunkQuestionsMap(questions, maxPerCall) {
 }
 
 function isContextExceededResponse(status, text) {
+  if (status === 413) return true;
   if (status !== 400 && status !== 422) return false;
-  return /max_tokens_exceeded|STATE_TRUNCATED|INPUT_TOO_LONG|context_length_exceeded|context window|exceeds.*context|state.*too long/i.test(String(text || ''));
+  return /max_tokens_exceeded|STATE_TRUNCATED|INPUT_TOO_LONG|context_length_exceeded|context window|exceeds.*context|state.*too long|64\s*KiB|payload too large|request(?: body)? too large/i.test(String(text || ''));
 }
 
 export function recordSpendEvent({
@@ -972,7 +1272,43 @@ export async function checkAccountStatus({ timeoutMs = 10000, respectSpendOff = 
     };
   }
   const modelsUrl = deriveModelsUrl(endpoint);
+  if (!modelsUrl) {
+    return {
+      connected: false,
+      status: 'INVALID_ENDPOINT',
+      provider,
+      apiFormat: normalizeApiFormat(cfg.api_format),
+      wireFormat: null,
+      httpStatus: null,
+      latencyMs: 0,
+      requestId: null,
+      models: [],
+      activeModel,
+      endpoint,
+      keySource: getApiKeyStatus({ config: cfg }).source,
+      preset: cfg.preset,
+      message: `Could not derive /models URL from endpoint "${endpoint}".`,
+    };
+  }
   const auth = resolveBackendAuth(cfg, endpoint);
+  if (auth.blockedReason) {
+    return {
+      connected: false,
+      status: 'AUTH_BLOCKED',
+      provider,
+      apiFormat: normalizeApiFormat(cfg.api_format),
+      wireFormat: inferWireFormat(endpoint, cfg.api_format, provider),
+      httpStatus: null,
+      latencyMs: 0,
+      requestId: null,
+      models: [],
+      activeModel,
+      endpoint,
+      keySource: auth.source,
+      preset: cfg.preset,
+      message: auth.blockedReason,
+    };
+  }
   const effectiveTimeoutMs = selfHosted && timeoutMs === 10000 && cfg.request_timeout_ms > 0
     ? Math.min(cfg.request_timeout_ms, 30000)
     : timeoutMs;
@@ -1017,7 +1353,7 @@ export async function checkAccountStatus({ timeoutMs = 10000, respectSpendOff = 
 
   const headers = {};
   if (auth.key) headers.authorization = `Bearer ${auth.key}`;
-  const extraSecrets = auth.key ? [auth.key] : [];
+  const extraSecrets = auth.key ? [{ value: auth.key, label: selfHosted ? 'SELF_HOSTED_KEY' : 'TYPESAFE_KEY' }] : [];
 
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), effectiveTimeoutMs);
@@ -1206,17 +1542,22 @@ async function executeSingleDecisionCall({
 }) {
   const selfHosted = provider === 'self_hosted';
   const targetIsTypesafe = isTypesafeHost(new URL(safeEndpoint).hostname);
-  const extraSecrets = auth.key ? [auth.key] : [];
+  const extraSecrets = auth.key ? [{ value: auth.key, label: selfHosted ? 'SELF_HOSTED_KEY' : 'TYPESAFE_KEY' }] : [];
   let wireFormat = inferWireFormat(safeEndpoint, apiFormat, provider);
   let flippedFormat = false;
+  let useStringCriteria = Boolean(selfHosted && stringOnlyCriteriaCache.get(safeEndpoint));
+  let flippedCriteria = false;
   let useLongCtx = Boolean(longContext && !selfHosted && targetIsTypesafe);
   let lastErr = null;
   const questionCount = Object.keys(scrubbedQuestions || {}).length;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const wireQuestions = (wireFormat === 'systemone' && selfHosted && useStringCriteria)
+      ? flattenSystemOneCriteria(scrubbedQuestions)
+      : scrubbedQuestions;
     const payloadObj = wireFormat === 'decisions'
       ? toDecisionsRequest({ model, state: scrubbedState, questions: scrubbedQuestions })
-      : { model, state: scrubbedState, questions: scrubbedQuestions };
+      : { model, state: scrubbedState, questions: wireQuestions };
     const body = JSON.stringify(payloadObj);
 
     const headers = { 'content-type': 'application/json' };
@@ -1254,6 +1595,9 @@ async function executeSingleDecisionCall({
         if (selfHosted && normalizeApiFormat(apiFormat) === 'auto') {
           negotiatedFormatCache.set(safeEndpoint, wireFormat);
         }
+        if (selfHosted && wireFormat === 'systemone' && useStringCriteria) {
+          stringOnlyCriteriaCache.set(safeEndpoint, true);
+        }
 
         if (!spendMeta || spendMeta.record !== false) {
           recordSpendEvent({
@@ -1286,23 +1630,29 @@ async function executeSingleDecisionCall({
       }
 
       // 1-shot wire-format auto-negotiation on self-hosted endpoints when api_format === 'auto'
-      // (e.g., Ollaya serves TypeSafe System One schema on /v1/decisions while LiteLLM/Bifrost/OpenAI serve Decisions schema).
+      // (cache is updated ONLY after the flipped format succeeds to avoid cache poisoning).
       if (selfHosted && normalizeApiFormat(apiFormat) === 'auto' && !flippedFormat) {
         const alternate = detectWireFormatMismatch(res.status, text, wireFormat);
         if (alternate && alternate !== wireFormat) {
           wireFormat = alternate;
           flippedFormat = true;
-          negotiatedFormatCache.set(safeEndpoint, wireFormat);
           attempt--; // do not consume a retry slot for 1-shot protocol negotiation
           continue;
         }
+      }
+
+      // 1-shot auto-flattening for self-hosted /v1/systemone servers requiring string-only criteria (e.g. Ollama's Go parser).
+      if (selfHosted && wireFormat === 'systemone' && !useStringCriteria && !flippedCriteria && detectStringOnlyCriteriaError(res.status, text)) {
+        useStringCriteria = true;
+        flippedCriteria = true;
+        attempt--;
+        continue;
       }
 
       // Detect per-request question-count limit (e.g. Ollama's 1-64 field cap) so caller can split & merge transparently.
       if (selfHosted && canAutoSplitQuestions) {
         const detectedCap = detectQuestionLimitError(res.status, text, questionCount);
         if (detectedCap) {
-          negotiatedQuestionCapCache.set(safeEndpoint, detectedCap);
           const capErr = new Error(`Self-hosted server caps questions per call at ${detectedCap}`);
           capErr.kind = 'question_limit_split';
           capErr.detectedCap = detectedCap;
@@ -1321,7 +1671,7 @@ async function executeSingleDecisionCall({
       const safeErrBody = redactText(text.slice(0, 300), { extraSecrets }).text;
       const providerLabel = selfHosted ? `Self-hosted (${wireFormat})` : 'TypeSafe';
       const contextHint = (isContextExceeded && selfHosted)
-        ? ' — self-hosted model context exceeded (try a larger-context decision model like winnow:e4b/nimble or lower jev_spend_level).'
+        ? ' — self-hosted model context exceeded (or Ollama 64 KiB payload cap; try Ollaya, a larger-context decision model like winnow:e4b/nimble, or lower jev_spend_level).'
         : '';
       const err = new Error(`${providerLabel} HTTP ${res.status}: ${safeErrBody}${contextHint}`);
       err.status = res.status;
@@ -1373,6 +1723,13 @@ export async function callJev({
   const safeEndpoint = endpoint ? validateEndpoint(endpoint, activeCfg) : getDefaultEndpoint(activeCfg);
   const auth = resolveBackendAuth(activeCfg, safeEndpoint);
 
+  if (auth.blockedReason) {
+    const err = new Error(auth.blockedReason);
+    err.kind = 'auth_blocked';
+    err.permanent = true;
+    throw err;
+  }
+
   if (auth.required && !auth.key) {
     const err = new Error('TypeSafe API key is not configured. Run `/slopgap setup` or set TYPESAFE_API_KEY.');
     err.kind = 'missing_key';
@@ -1385,7 +1742,7 @@ export async function callJev({
     : (activeCfg.request_timeout_ms > 0 ? activeCfg.request_timeout_ms : (selfHosted ? 60000 : 20000));
 
   // Hard egress gate: recursively redact any raw secrets/API keys before leaving this machine
-  const extraSecrets = auth.key ? [auth.key] : [];
+  const extraSecrets = auth.key ? [{ value: auth.key, label: selfHosted ? 'SELF_HOSTED_KEY' : 'TYPESAFE_KEY' }] : [];
   const scrubbed = redactDeep({ state, questions }, { extraSecrets });
   const scrubbedState = scrubbed.value.state;
   const scrubbedQuestions = scrubbed.value.questions || {};
@@ -1395,66 +1752,93 @@ export async function callJev({
   const cachedCap = selfHosted ? (negotiatedQuestionCapCache.get(safeEndpoint) || 0) : 0;
   const effectiveCap = configuredCap || cachedCap;
 
-  const runChunks = async (chunks) => {
-    const mergedAnswers = {};
-    let totalInputTokens = 0;
-    let totalOutputTokens = 0;
-    let totalLatencyMs = 0;
-    let totalRequestBytes = 0;
-    let usedLongCtx = false;
-    let resolvedModelOut = resolvedModel;
-    let resolvedWireFormat = inferWireFormat(safeEndpoint, apiFormat, provider);
-    const requestIds = [];
+  const runChunksWithCap = async (initialCap, maxResplits = 3) => {
+    let activeCap = initialCap;
+    for (let splitRound = 0; splitRound <= maxResplits; splitRound++) {
+      const chunks = chunkQuestionsMap(scrubbedQuestions, activeCap);
+      const mergedAnswers = {};
+      let totalInputTokens = 0;
+      let totalOutputTokens = 0;
+      let totalLatencyMs = 0;
+      let totalRequestBytes = 0;
+      let usedLongCtx = false;
+      let resolvedModelOut = resolvedModel;
+      let resolvedWireFormat = inferWireFormat(safeEndpoint, apiFormat, provider);
+      const requestIds = [];
+      let resplitCap = 0;
 
-    for (let idx = 0; idx < chunks.length; idx++) {
-      const chunkSpendMeta = spendMeta
-        ? { ...spendMeta, callId: chunks.length > 1 ? `${spendMeta.callId || 'call'}__chunk${idx + 1}` : (spendMeta.callId || '') }
-        : null;
-      const r = await executeSingleDecisionCall({
-        scrubbedState,
-        scrubbedQuestions: chunks[idx],
-        model: resolvedModel,
-        safeEndpoint,
+      for (let idx = 0; idx < chunks.length; idx++) {
+        const chunkQCount = Object.keys(chunks[idx]).length;
+        const chunkSpendMeta = spendMeta
+          ? { ...spendMeta, callId: chunks.length > 1 ? `${spendMeta.callId || 'call'}__chunk${idx + 1}` : (spendMeta.callId || '') }
+          : null;
+        try {
+          const r = await executeSingleDecisionCall({
+            scrubbedState,
+            scrubbedQuestions: chunks[idx],
+            model: resolvedModel,
+            safeEndpoint,
+            provider,
+            apiFormat,
+            auth,
+            timeoutMs: resolvedTimeoutMs,
+            maxRetries,
+            longContext,
+            allowLongContextFallback,
+            canAutoSplitQuestions: selfHosted && splitRound < maxResplits && chunkQCount > 1,
+            activeCfg,
+            spendMeta: chunkSpendMeta,
+          });
+          Object.assign(mergedAnswers, r.answers);
+          totalInputTokens += r.usage.input_tokens;
+          totalOutputTokens += r.usage.output_tokens;
+          totalLatencyMs += r.latencyMs;
+          totalRequestBytes += r.requestBytes;
+          if (r.usedLongContext) usedLongCtx = true;
+          if (r.model) resolvedModelOut = r.model;
+          if (r.wireFormat) resolvedWireFormat = r.wireFormat;
+          if (r.requestId) requestIds.push(r.requestId);
+        } catch (e) {
+          if (e.kind === 'question_limit_split' && e.detectedCap > 0 && e.detectedCap < activeCap && splitRound < maxResplits) {
+            resplitCap = e.detectedCap;
+            break;
+          }
+          throw e;
+        }
+      }
+
+      if (resplitCap > 0) {
+        activeCap = resplitCap;
+        continue;
+      }
+
+      if (selfHosted && activeCap > 0) {
+        const prevCached = negotiatedQuestionCapCache.get(safeEndpoint) || 0;
+        if (!prevCached || activeCap < prevCached) {
+          negotiatedQuestionCapCache.set(safeEndpoint, activeCap);
+        }
+      }
+
+      return {
+        model: resolvedModelOut,
+        requestId: requestIds[0] || null,
+        requestIds,
+        wireFormat: resolvedWireFormat,
         provider,
-        apiFormat,
-        auth,
-        timeoutMs: resolvedTimeoutMs,
-        maxRetries,
-        longContext,
-        allowLongContextFallback,
-        canAutoSplitQuestions: false,
-        activeCfg,
-        spendMeta: chunkSpendMeta,
-      });
-      Object.assign(mergedAnswers, r.answers);
-      totalInputTokens += r.usage.input_tokens;
-      totalOutputTokens += r.usage.output_tokens;
-      totalLatencyMs += r.latencyMs;
-      totalRequestBytes += r.requestBytes;
-      if (r.usedLongContext) usedLongCtx = true;
-      if (r.model) resolvedModelOut = r.model;
-      if (r.wireFormat) resolvedWireFormat = r.wireFormat;
-      if (r.requestId) requestIds.push(r.requestId);
+        chunksSent: chunks.length,
+        answers: mergedAnswers,
+        usage: { input_tokens: totalInputTokens, output_tokens: totalOutputTokens },
+        latencyMs: totalLatencyMs,
+        requestBytes: totalRequestBytes,
+        usedLongContext: usedLongCtx,
+        redactions: { count: scrubbed.count, types: scrubbed.types },
+      };
     }
-
-    return {
-      model: resolvedModelOut,
-      requestId: requestIds[0] || null,
-      requestIds,
-      wireFormat: resolvedWireFormat,
-      provider,
-      chunksSent: chunks.length,
-      answers: mergedAnswers,
-      usage: { input_tokens: totalInputTokens, output_tokens: totalOutputTokens },
-      latencyMs: totalLatencyMs,
-      requestBytes: totalRequestBytes,
-      usedLongContext: usedLongCtx,
-      redactions: { count: scrubbed.count, types: scrubbed.types },
-    };
+    throw new Error(`Self-hosted server kept rejecting question batch size down to cap=${activeCap}.`);
   };
 
   if (effectiveCap > 0 && totalQ > effectiveCap) {
-    return runChunks(chunkQuestionsMap(scrubbedQuestions, effectiveCap));
+    return runChunksWithCap(effectiveCap);
   }
 
   try {
@@ -1482,7 +1866,7 @@ export async function callJev({
     };
   } catch (e) {
     if (e.kind === 'question_limit_split' && e.detectedCap > 0) {
-      return runChunks(chunkQuestionsMap(scrubbedQuestions, e.detectedCap));
+      return runChunksWithCap(e.detectedCap);
     }
     throw e;
   }
